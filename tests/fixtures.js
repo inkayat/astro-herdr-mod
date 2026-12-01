@@ -127,13 +127,13 @@ export function serialFlow() {
     current: "qa",
     runs: { implement: 1, classify: 1, qa: 1 },
     history: [...classify.history, entry("classify", 1, "medium", 110, "t1-classify")],
+    slots: { ...classify.slots, qa: { worker: "t1-qa", round: "qa#1", session: "s3" } },
   };
   const backToImplement = {
     ...qa,
     current: "implement",
     runs: { implement: 2, classify: 1, qa: 1 },
     history: [...qa.history, entry("qa", 1, "fail", 120, "t1-qa")],
-    slots: { ...qa.slots, qa: { worker: "t1-qa", round: "qa#1", session: "s3" } },
   };
   const reviewAgain = {
     ...backToImplement,

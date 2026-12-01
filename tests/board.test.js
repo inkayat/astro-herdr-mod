@@ -172,13 +172,10 @@ describe("worker status overlay", () => {
     expect(card.step).toBe("implement");
   });
 
-  test("a blocker from a worker on an earlier round is ignored", () => {
-    const card = projectCard({
-      id: "t1",
-      snapshot: flow.classify,
-      status: { "t1-qa": [{ state: "blocked", key: "", text: "old" }] },
-    });
-    expect(card.column).toBe("review");
+  test("an open QA blocker stops blocking after the run is sent back to Development", () => {
+    const status = { "t1-qa": openBlockers("blocked [key=fixture]: waiting for a test result\n") };
+    expect(column(flow.qa, { status })).toBe("blocked");
+    expect(column(flow.backToImplement, { status })).toBe("dev");
   });
 
   test("a blocked fork member blocks the card", () => {

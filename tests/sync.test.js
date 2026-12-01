@@ -139,6 +139,48 @@ describe("snapshot and catch-up", () => {
     ctx.sync.stop();
   });
 
+  test("an empty watch batch catches up runs created since the last scan", async () => {
+    const home = makeHome();
+    const ctx = await start(home);
+    try {
+      writeSnapshot(home, "fresh", serialFlow().classify);
+      await step(ctx, "data", []);
+      expect(columnOf(ctx.sync, "fresh")).toBe("review");
+      expect(ctx.sync.board().live).toBe("live");
+    } finally {
+      ctx.sync.stop();
+      await ctx.done;
+    }
+  });
+
+  test("three consecutive empty batches pause updates; refresh reads the latest snapshot", async () => {
+    const home = makeHome();
+    const flow = serialFlow();
+    writeSnapshot(home, "t1", flow.claimed);
+    const ctx = await start(home);
+    let running = ctx.done;
+    try {
+      for (let batches = 0; batches < 2; batches++) {
+        await step(ctx, "data", []);
+        expect(ctx.sync.board().live).toBe("live");
+      }
+      await step(ctx, "data", []);
+      expect(ctx.sync.board().live).toBe("paused");
+      expect(ctx.pending("state")).toEqual([]);
+      await running;
+
+      writeSnapshot(home, "t1", flow.backToImplement);
+      const refreshed = ctx.notify.next();
+      running = ctx.sync.run(ctx.notify);
+      await refreshed;
+      expect(ctx.sync.board().live).toBe("live");
+      expect(cardOf(ctx.sync, "t1").round).toBe("implement#2");
+    } finally {
+      ctx.sync.stop();
+      await running;
+    }
+  });
+
   test("a change made while the first scan runs is still seen", async () => {
     const home = makeHome();
     const fake = fakeIo({
@@ -248,6 +290,33 @@ describe("event-driven moves", () => {
     sync.stop();
   });
 
+  test("a change during a notification-triggered read is seen by the next batch", async () => {
+    const home = makeHome();
+    const flow = serialFlow();
+    const path = writeSnapshot(home, "t1", flow.claimed);
+    let followRead = false;
+    const ctx = await start(home, {
+      afterRead(p) {
+        if (!followRead || p !== path) return;
+        followRead = false;
+        const latePath = writeSnapshot(home, "late", flow.backToImplement);
+        // A watch armed after this write cannot report it.
+        if (ctx.pending("data").length) ctx.fire("data", [latePath]);
+      },
+    });
+    try {
+      followRead = true;
+      writeSnapshot(home, "t1", flow.classify);
+      await step(ctx, "data", [path]);
+      await new Promise(setImmediate); // Drain the queued batch and the fake I/O microtasks.
+      expect(columnOf(ctx.sync, "t1")).toBe("review");
+      expect(columnOf(ctx.sync, "late")).toBe("dev");
+    } finally {
+      ctx.sync.stop();
+      await ctx.done;
+    }
+  });
+
   test("a worker's blocked status line moves the card to Blocked until resolved", async () => {
     const home = makeHome();
     writeSnapshot(home, "t1", serialFlow().claimed);
@@ -262,6 +331,23 @@ describe("event-driven moves", () => {
     await step(ctx, "state", [status]);
     expect(columnOf(ctx.sync, "t1")).toBe("dev");
     ctx.sync.stop();
+  });
+
+  test("a state-root notification catches up a tracked worker's new blocker", async () => {
+    const home = makeHome();
+    writeSnapshot(home, "t1", serialFlow().claimed);
+    const ctx = await start(home);
+    try {
+      expect(columnOf(ctx.sync, "t1")).toBe("dev");
+      const state = join(home, "state");
+      writeFileSync(join(state, "t1.status"), "needs-decision [key=fixture]: select a label\n");
+      await step(ctx, "state", [state]);
+      expect(columnOf(ctx.sync, "t1")).toBe("blocked");
+      expect(cardOf(ctx.sync, "t1").reason).toBe("select a label");
+    } finally {
+      ctx.sync.stop();
+      await ctx.done;
+    }
   });
 
   test("losing the last live task record flags the run stale", async () => {

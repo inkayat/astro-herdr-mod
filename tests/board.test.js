@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { COLUMNS, projectCard, groupColumns } from "../mods/astro-board/board.js";
+import { openBlockers } from "../mods/astro-board/status.js";
 import { entry, parallelFlow, serialFlow, snapshot } from "./fixtures.js";
 
 const column = (snap, extra = {}) => projectCard({ id: "task-1", snapshot: snap, ...extra }).column;
@@ -221,6 +222,32 @@ describe("untrusted text", () => {
     expect(card.title).toBe("Fix [31m login");
     expect(card.reason.length).toBeLessThanOrEqual(240);
     expect(card.reason.endsWith("…")).toBe(true);
+  });
+
+  const flowers = "🌻".repeat(69);
+  test.each([
+    ["at the limit", `${flowers}🌻`, `${flowers}🌻`],
+    ["fits before the ellipsis", `春${flowers}の庭`, `春${flowers}…`],
+    ["does not fit before the ellipsis", `${flowers}🌻庭`, `${flowers}…`],
+  ])("a title preserves whole Unicode characters when its last flower %s", (_label, task, expected) => {
+    const card = projectCard({ id: "t1", snapshot: snapshot("build-test-review", { task }) });
+    expect(card.title).toBe(expected);
+  });
+
+  test("escalation and worker blocker reasons preserve whole Unicode characters", () => {
+    const prefix = "🌻".repeat(119);
+    const reason = `${prefix}🌻の庭`;
+    const escalated = projectCard({
+      id: "t1",
+      snapshot: snapshot("build-test-review", { status: "escalated", escalation: { reason } }),
+    });
+    const blocked = projectCard({
+      id: "t1",
+      snapshot: serialFlow().claimed,
+      status: { t1: openBlockers(`blocked: ${reason}\n`) },
+    });
+    expect(escalated.reason).toBe(`${prefix}…`);
+    expect(blocked.reason).toBe(`${prefix}…`);
   });
 
   test("non-string fields never reach the card as objects", () => {

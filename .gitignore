@@ -1,0 +1,4 @@
+node_modules/
+# Written by the Herdr app into installed mod folders.
+mods/*/jsconfig.json
+mods/*/*.d.ts

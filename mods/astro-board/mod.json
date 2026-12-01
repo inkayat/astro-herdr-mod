@@ -1,0 +1,9 @@
+{
+  "place": "none",
+  "title": "Board",
+  "overlay": { "kind": "dialog", "width": 1240, "height": 0.85 },
+  "palette": [
+    { "title": "Astro Board", "command": "mod.open", "args": { "name": "astro-board" }, "words": "kanban workflow firstmate" },
+    { "title": "Astro Board in a new tab", "command": "tab.new", "args": { "mod": "astro-board" }, "words": "kanban workflow firstmate" }
+  ]
+}

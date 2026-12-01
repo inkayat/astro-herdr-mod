@@ -1,0 +1,11 @@
+{
+  "name": "astro-herdr-mod",
+  "private": true,
+  "type": "module",
+  "description": "Modules for the Herdr desktop app.",
+  "scripts": {
+    "test": "bun test tests",
+    "lint": "bun scripts/lint.js",
+    "check": "bun scripts/lint.js && bun test tests"
+  }
+}

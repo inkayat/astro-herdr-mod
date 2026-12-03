@@ -6,6 +6,68 @@ app mod under `mods/`, so you can install, open and close each one on its own.
 | Module | What it does |
 | --- | --- |
 | [`astro-board`](mods/astro-board) | A read-only kanban of [FirstMate](https://github.com/kunchenguid/firstmate) workflow runs that updates the moment a run changes step |
+| [`astro-agent`](mods/astro-agent) | Start a Herdr agent with provider-specific options and reopen supported conversations |
+
+## Astro Agent
+
+Install on **Herdr.app 0.1.18**. The prebuilt mod does not need Bun to run. Copy it
+into the app home only if you do not already have an `astro-agent` mod:
+
+```sh
+app_home=${HERDR_APP_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}/herdr-app}
+mkdir -p "$app_home/mods"
+test ! -e "$app_home/mods/astro-agent" &&
+  cp -R mods/astro-agent "$app_home/mods/astro-agent"
+```
+
+In the command palette, choose **Astro Agent Oluştur**. The dialog lists Herdr's
+configured agents, marks uninstalled ones, and starts the chosen launcher in a
+native tab in the current space and folder. It does not change `+`, program
+defaults, or the agent's native status and lifecycle. Close the dialog to
+cancel; remove the mod folder to remove its palette command.
+
+### Provider options
+
+Only the exact stock launchers listed below get provider-specific options.
+Custom and remote launchers remain available with their unmodified arguments.
+Default choices leave provider settings unchanged. The declared versions are
+the capability evidence, not a probe of the executable on your `PATH`.
+
+| Launcher | Per-launch choices | Conversation resume |
+| --- | --- | --- |
+| [Claude Code 2.1.335](https://code.claude.com/docs/en/cli-reference) | Model, effort, skill plugin folders, additive instructions file | Saved ID; no Astro auto-resume |
+| [Pi 1.7.0](https://github.com/badlogic/pi-mono/blob/v1.7.0/packages/coding-agent/docs/cli.md) | Model, thinking level, skill files, additive instructions file | Saved ID; [Pi can report native restore](https://github.com/badlogic/pi-mono/blob/v1.7.0/packages/coding-agent/src/modes/interactive/program-resume-reporter.ts) to [Core 0.1.23](https://github.com/herdrdev/herdr-core/blob/v0.1.23/CHANGELOG.md) once it saves the session |
+| [Codex 0.173.0](https://github.com/openai/codex/blob/rust-v0.173.0/codex-rs/cli/src/main.rs) | Model, effort, opt-in memories | In Codex; Astro does not read session files to find an ID |
+| [Hermes 0.23.6](https://github.com/NousResearch/hermes-agent/blob/v0.23.6/hermes_cli/_parser.py) | Model, effort, installed skill names | In Hermes; a session title is not an exact ID |
+| [Gemini CLI 0.72.0](https://github.com/google-gemini/gemini-cli/blob/v0.72.0/docs/cli/cli-reference.md) | Model | In Gemini; exact-ID launch and resume are not verified here |
+
+For other launchers, the modal explains why Astro cannot offer a setting.
+Installed model support and effort limits remain the provider's decision.
+Use trusted skill and role files; a Claude plugin can load features other than
+skills. Astro does not pass inline instructions through terminal arguments.
+
+**Provider memory** is the provider's durable context or memory feature. It is
+not the conversation history. Leave provider settings intact or explicitly
+enable Codex memories for the launch. Astro never manages the provider's store.
+
+**Saved conversations** reopens Claude and Pi by exact ID in the original
+folder. Close the old agent first. A record is not proof that the provider
+created a session; resume may fail if there is no saved session, or if a file
+or folder was moved. Pi's Core auto-resume is native, not an Astro background
+job or a promise to restore after a clean Pi exit.
+
+### Local instance data
+
+`$HERDR_APP_HOME/astro-agent/instances.json` (or the default app home) is the
+read boundary for local Astro instances. Its schema is `astro-agent-instances/1`;
+each entry has an `aa-` UUID, a Herdr provider key, machine, working folder,
+selected options and references, and an exact-resume kind where supported.
+It contains no raw launcher argv, instructions content, credentials, transcripts
+or live status. It records launch requests, **not** tab or terminal IDs:
+[Herdr's mod API](https://github.com/herdrdev/herdr-app/blob/v0.1.18/defaults/herdr.d.ts)
+does not acknowledge `run("tab.new", …)` with the new terminal. Astro never
+guesses a linkage. Remove this file separately, with the mod closed, to forget
+Astro's records without deleting provider data.
 
 ## Astro Board
 
@@ -95,12 +157,13 @@ docked anywhere by default (`"place": "none"`).
 
 ## Development
 
-Requires [Bun](https://bun.sh).
+Requires [Bun](https://bun.sh) 1.3.14 for the development commands.
 
 | Command | What it does |
 | --- | --- |
-| `bun run check` | Boundary lint, then all tests |
-| `bun test tests` | Projection, status parsing and the event engine (synthetic fixtures) |
+| `bun run build` | Regenerate `mods/astro-agent/main.js` from `src/astro-agent/` |
+| `bun run check` | Check the generated bundle, boundary lint, and run tests |
+| `bun test tests/astro-agent` | Provider argv, exact resume, and local instance persistence |
 | `FMC_ROOT=<firstmate-config checkout> bun test tests/contract.test.js` | Drives the real `bin/fm-workflow` and checks the board's columns against its state files (opt-in) |
 
 `mods/astro-board/main.js` is the Herdr view. The logic it uses has no Herdr imports, so

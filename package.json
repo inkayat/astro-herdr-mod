@@ -3,9 +3,12 @@
   "private": true,
   "type": "module",
   "description": "Modules for the Herdr desktop app.",
+  "packageManager": "bun@1.3.14",
   "scripts": {
+    "build": "bun scripts/build-astro-agent.ts",
+    "check:bundle": "bun scripts/build-astro-agent.ts --check",
     "test": "bun test tests",
     "lint": "bun scripts/lint.js",
-    "check": "bun scripts/lint.js && bun test tests"
+    "check": "bun run check:bundle && bun run lint && bun run test"
   }
 }

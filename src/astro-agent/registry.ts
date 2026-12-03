@@ -37,14 +37,20 @@ export interface Registry {
 export function registry(appHome: string, read: (path: string) => Promise<string | null>,
   write: (path: string, text: string, expected: string | null) => Promise<unknown>): Registry {
   const path = `${appHome}/astro-agent/instances.json`;
+  async function load() {
+    let raw: string | null;
+    try { raw = await read(path); }
+    catch { throw new Error("Could not read the Astro Agent registry. It was not changed."); }
+    return { raw, instances: decode(raw) };
+  }
   return {
-    async list() { return decode(await read(path)); },
+    async list() { return (await load()).instances; },
     async add(instance: Instance) {
-      const raw = await read(path);
-      const instances = decode(raw);
+      const { raw, instances } = await load();
       if (instances.some(saved => saved.id === instance.id)) throw new Error("This Astro instance ID already exists. Start a new request.");
       instances.push(decodeInstance(instance));
-      await write(path, `${JSON.stringify({ schema, instances }, null, 2)}\n`, raw);
+      try { await write(path, `${JSON.stringify({ schema, instances }, null, 2)}\n`, raw); }
+      catch { throw new Error("Could not save the Astro Agent registry; it may have just changed. Try launching again."); }
     },
   };
 }

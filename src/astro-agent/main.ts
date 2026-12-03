@@ -45,7 +45,7 @@ export default class AstroAgent extends View {
     });
     cx.spawn(async cx => {
       try { this.instances = await store.list(); }
-      catch { this.storeError = "Could not read the Astro Agent registry. It has not been changed."; }
+      catch (error) { this.storeError = (error as Error).message; }
       cx.notify();
     });
   }
@@ -111,9 +111,9 @@ export default class AstroAgent extends View {
     const kind = capabilities(agent, target.machine).skill?.kind;
     const paths = kind === "file" || kind === "plugin" ? choices.skills : [];
     for (const path of choices.roleRef ? [...paths, choices.roleRef] : paths) {
-      if (!await exists(path).catch(() => false)) {
-        throw new Error(`Cannot access ${path}. Choose an existing skill or instructions file inside your home folder.`);
-      }
+      let found = false;
+      try { found = await exists(path); } catch {}
+      if (!found) throw new Error(`Cannot access ${path}. Choose an existing skill or instructions file inside your home folder.`);
     }
   }
 
@@ -131,7 +131,7 @@ export default class AstroAgent extends View {
       if (this.closed) return;
       if (launch.instance?.resume) {
         try { await store.add(launch.instance); }
-        catch { throw new Error("Could not save an Astro instance. No launch was sent; reopen the dialog and try again."); }
+        catch (error) { throw new Error(`${(error as Error).message} No launch was sent.`); }
       }
       if (this.closed) return;
       if (!spaces().some(space => space.id === target.space && space.machine === target.machine)) throw new Error("The original space closed. Reopen Astro Agent in another space.");

@@ -48,7 +48,7 @@ test("a conflict does not replace a newer snapshot or retry the write", async ()
       await other.add(next);
       await write(path, text, expected);
     });
-    await expect(stale.add(own)).rejects.toThrow(/stale snapshot/);
+    await expect(stale.add(own)).rejects.toThrow(/could not save.*try launching again/i);
     expect(await other.list()).toEqual([next]);
   });
 });

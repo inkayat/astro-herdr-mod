@@ -202,18 +202,30 @@ function decode(raw) {
 }
 function registry(appHome, read, write) {
   const path = `${appHome}/astro-agent/instances.json`;
+  async function load() {
+    let raw;
+    try {
+      raw = await read(path);
+    } catch {
+      throw new Error("Could not read the Astro Agent registry. It was not changed.");
+    }
+    return { raw, instances: decode(raw) };
+  }
   return {
     async list() {
-      return decode(await read(path));
+      return (await load()).instances;
     },
     async add(instance) {
-      const raw = await read(path);
-      const instances = decode(raw);
+      const { raw, instances } = await load();
       if (instances.some((saved) => saved.id === instance.id))
         throw new Error("This Astro instance ID already exists. Start a new request.");
       instances.push(decodeInstance(instance));
-      await write(path, `${JSON.stringify({ schema, instances }, null, 2)}
+      try {
+        await write(path, `${JSON.stringify({ schema, instances }, null, 2)}
 `, raw);
+      } catch {
+        throw new Error("Could not save the Astro Agent registry; it may have just changed. Try launching again.");
+      }
     }
   };
 }
@@ -262,8 +274,8 @@ class AstroAgent extends View {
     cx.spawn(async (cx2) => {
       try {
         this.instances = await store.list();
-      } catch {
-        this.storeError = "Could not read the Astro Agent registry. It has not been changed.";
+      } catch (error) {
+        this.storeError = error.message;
       }
       cx2.notify();
     });
@@ -334,9 +346,12 @@ class AstroAgent extends View {
     const kind = capabilities(agent, target.machine).skill?.kind;
     const paths = kind === "file" || kind === "plugin" ? choices.skills : [];
     for (const path of choices.roleRef ? [...paths, choices.roleRef] : paths) {
-      if (!await exists(path).catch(() => false)) {
+      let found = false;
+      try {
+        found = await exists(path);
+      } catch {}
+      if (!found)
         throw new Error(`Cannot access ${path}. Choose an existing skill or instructions file inside your home folder.`);
-      }
     }
   }
   launch(agent, cx, instance) {
@@ -355,8 +370,8 @@ class AstroAgent extends View {
       if (launch.instance?.resume) {
         try {
           await store.add(launch.instance);
-        } catch {
-          throw new Error("Could not save an Astro instance. No launch was sent; reopen the dialog and try again.");
+        } catch (error) {
+          throw new Error(`${error.message} No launch was sent.`);
         }
       }
       if (this.closed)

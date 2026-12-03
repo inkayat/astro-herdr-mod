@@ -9,6 +9,7 @@ let launched: string[][] = [];
 let writes = 0;
 let stored: string | null = null;
 let rolePath = "";
+let failing = "";
 let pending: Promise<unknown>[] = [];
 
 function element(id?: string): any {
@@ -38,9 +39,9 @@ mock.module("gpui-base", () => ({
 }));
 mock.module("fs/promises", () => ({
   ...fs,
-  exists: async (path: string) => {
+  exists: (path: string) => {
     if (path.startsWith("/outside/")) throw new Error("outside every granted read root");
-    return true;
+    return Promise.resolve(true);
   },
 }));
 mock.module("herdr", () => ({
@@ -52,11 +53,19 @@ mock.module("herdr", () => ({
   pickFiles: async () => [rolePath],
   pickFolder: async () => null,
   props: () => null,
-  readTextFile: async () => stored,
+  readTextFile: (_: string) => {
+    if (failing === "read") throw new Error("denied /private/secret");
+    return Promise.resolve(stored);
+  },
   run: (_: string, args: { argv: string[] }) => { launched.push(args.argv); },
   spaces: () => [{ id: "sp1", machine: null, folder: "/project", active: true }],
   theme: () => ({}),
-  writeTextFile: async (_: string, text: string) => { writes++; stored = text; },
+  writeTextFile: (_: string, text: string) => {
+    if (failing === "write") throw new Error("stale /private/secret");
+    writes++;
+    stored = text;
+    return Promise.resolve();
+  },
 }));
 
 const { default: AstroAgent } = await import("../../src/astro-agent/main");
@@ -80,7 +89,7 @@ async function open() {
   };
 }
 
-beforeEach(() => { inputs = {}; launched = []; writes = 0; stored = null; rolePath = ""; pending = []; });
+beforeEach(() => { inputs = {}; launched = []; writes = 0; stored = null; rolePath = ""; failing = ""; pending = []; });
 
 test("a denied instructions path reports the home-folder limit and sends nothing", async () => {
   rolePath = "/outside/role.md";
@@ -89,6 +98,40 @@ test("a denied instructions path reports the home-folder limit and sends nothing
   await click("role-pick");
   await click("launch");
   expect(texts.join("\n")).toMatch(/Cannot access \/outside\/role\.md.*home folder/);
+  expect(launched).toEqual([]);
+  expect(writes).toBe(0);
+});
+
+test("resuming with a denied instructions path reports the home-folder limit and sends nothing", async () => {
+  const id = "aa-12345678-8123-4567-8123-123456789abc";
+  stored = JSON.stringify({ schema: "astro-agent-instances/1", instances: [{
+    id, provider: "claude", cwd: "/project", machine: null, resume: "claude",
+    choices: { model: "", effort: "", skills: [], roleRef: "/outside/role.md", memories: false },
+  }] });
+  const click = await open();
+  await click("mode:resume");
+  await click(`resume:${id}`);
+  expect(texts.join("\n")).toMatch(/Cannot access \/outside\/role\.md.*home folder/);
+  expect(launched).toEqual([]);
+});
+
+test("a registry failure names its safe cause and offers a retry only for a failed save", async () => {
+  for (const [state, content, cause] of [
+    ["", JSON.stringify({ schema: "astro-agent-instances/2", instances: [] }), /invalid or uses an unsupported version/],
+    ["read", null, /Could not read/],
+    ["write", null, /Could not save.*Try launching again/],
+  ] as const) {
+    failing = state;
+    stored = content;
+    const click = await open();
+    await click("agent:claude");
+    await click("launch");
+    const shown = texts.find(text => text.includes("No launch was sent"));
+    expect(shown).toMatch(cause);
+    expect(shown).not.toMatch(/secret|reopen/i);
+    if (state !== "write") expect(shown).not.toMatch(/\btry\b/i);
+    expect(stored).toBe(content);
+  }
   expect(launched).toEqual([]);
   expect(writes).toBe(0);
 });

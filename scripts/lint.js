@@ -1,12 +1,18 @@
-// Static guard for each module's boundary: what a mod may import from Herdr, and the
-// capabilities it must never use (timers, programs, network, writes).
+// Static guard for each module's boundary: what each mod may import from Herdr and the
+// host, and what no mod may use (timers, fetch, network modules, direct fs writes).
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 const MODS = join(import.meta.dir, "..", "mods");
 const ALLOWED_HERDR = {
   "astro-board": new Set(["watchFolder", "readTextFile", "theme", "settings", "home", "pickFolder", "checking"]),
+  "astro-agent": new Set(["appHome", "checking", "closeOverlay", "focused", "knownAgents", "pickFiles", "pickFolder",
+    "props", "readTextFile", "run", "spaces", "theme", "writeTextFile"]),
 };
+const LIMITED_AGENT_IMPORTS = new Map([
+  ["crypto", new Set(["randomUUID"])],
+  ["fs/promises", new Set(["exists"])],
+]);
 const FORBIDDEN = [
   [/\bcx\.timer\b/, "timers (cx.timer)"],
   [/\bset(Timeout|Interval)\s*\(/, "setTimeout/setInterval"],
@@ -29,9 +35,12 @@ for (const mod of readdirSync(MODS, { withFileTypes: true }).filter((d) => d.isD
   for (const file of readdirSync(dir).filter((f) => f.endsWith(".js"))) {
     const source = readFileSync(join(dir, file), "utf8");
     for (const [pattern, what] of FORBIDDEN) if (pattern.test(source)) problems.push(`${mod}/${file}: uses ${what}`);
-    for (const match of source.matchAll(/import\s*\{([^}]*)\}\s*from\s*["']herdr["']/g)) {
+    for (const match of source.matchAll(/import\s*\{([^}]*)\}\s*from\s*["']([^"']+)["']/g)) {
+      const importedFrom = match[2];
+      const names = importedFrom === "herdr" ? allowed : mod === "astro-agent" ? LIMITED_AGENT_IMPORTS.get(importedFrom) : undefined;
+      if (importedFrom !== "herdr" && !names) continue;
       for (const name of match[1].split(",").map((s) => s.trim()).filter(Boolean)) {
-        if (!allowed?.has(name)) problems.push(`${mod}/${file}: imports "${name}" from herdr`);
+        if (!names?.has(name)) problems.push(`${mod}/${file}: imports "${name}" from ${importedFrom}`);
       }
     }
   }

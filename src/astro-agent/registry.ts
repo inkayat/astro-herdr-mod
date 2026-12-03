@@ -11,10 +11,11 @@ function decodeInstance(value: unknown): Instance {
   const { id, provider, cwd, machine, choices, resume } = value;
   if (typeof id !== "string" || !validId(id) || !line(provider, 200) || !line(cwd, 4096) || !machineName(machine) || !object(choices)) throw invalid();
   if (resume !== undefined && ((resume !== "claude" && resume !== "pi") || resume !== provider || machine !== null)) throw invalid();
-  const { model, effort, skills, roleRef, memories } = choices;
+  const { model, modelProvider, effort, skills, roleRef, memories } = choices;
   if (!line(model, 200) || !line(effort, 32) || !Array.isArray(skills) || skills.length > skillLimit
-    || !skills.every((skill): skill is string => line(skill, 4096)) || !line(roleRef, 4096) || typeof memories !== "boolean") throw invalid();
-  const clean: Choices = { model, effort, skills, roleRef, memories };
+    || !skills.every((skill): skill is string => line(skill, 4096)) || !line(roleRef, 4096) || typeof memories !== "boolean"
+    || (modelProvider !== undefined && !line(modelProvider, 100))) throw invalid();
+  const clean: Choices = { model, effort, skills, roleRef, memories, ...(modelProvider === undefined ? {} : { modelProvider }) };
   return { id, provider, cwd, machine, choices: clean, ...(resume === undefined ? {} : { resume }) };
 }
 

@@ -17,6 +17,8 @@ export interface Choices {
   skills: string[];
   roleRef: string;
   memories: boolean;
+  /** Set only for a model listed under one provider; legacy records have none. */
+  modelProvider?: string;
 }
 
 type ExactResume = "claude" | "pi";
@@ -32,7 +34,7 @@ export interface Instance {
 
 export interface Capability {
   reason?: string;
-  model?: { flag: string; choices: readonly ModelChoice[]; note: string; extendedContext?: boolean };
+  model?: { flag: string; providerFlag?: string; choices: readonly ModelChoice[]; note: string; extendedContext?: boolean };
   modelReason?: string;
   effort?: { flag: string; values: readonly string[] };
   skill?: { flag: string; kind: "plugin" | "file" | "name" };
@@ -43,7 +45,7 @@ export interface Capability {
   resume?: ExactResume;
 }
 
-export interface ModelChoice { value: string; label: string }
+export interface ModelChoice { value: string; label: string; provider?: string }
 
 // Aliases: https://code.claude.com/docs/en/model-config#model-aliases (current for Claude Code 2.1.335).
 const claudeModels = [
@@ -72,7 +74,7 @@ const piModels = [
   "cloudflare-workers-ai/@cf/zai-org/glm-5.3", "cloudflare-ai-gateway/workers-ai/@cf/zai-org/glm-5.3", "qwen-token-plan/qwen3.8-max", "qwen-token-plan-cn/qwen3.8-max",
   "qwen-token-plan-individual/qwen3.8-max", "qwen-token-plan-individual-cn/qwen3.8-max", "xiaomi/mimo-v2.6-pro", "xiaomi-token-plan-cn/mimo-v2.6-pro",
   "xiaomi-token-plan-ams/mimo-v2.6-pro", "xiaomi-token-plan-sgp/mimo-v2.6-pro",
-].map(value => ({ value, label: value }));
+].map(value => ({ value, label: value, provider: value.slice(0, value.indexOf("/")) }));
 // Model aliases in docs/cli/cli-reference.md at gemini-cli v0.72.0.
 const geminiModels = [{ value: "auto", label: "Auto" }, { value: "pro", label: "Pro" }, { value: "flash", label: "Flash" }, { value: "flash-lite", label: "Flash-Lite" }];
 
@@ -87,7 +89,7 @@ const profiles = new Map<string, Profile>(Object.entries({
     conversation: "Saved sessions can be reopened by ID here. Core auto-resume is not verified for Claude.",
   },
   pi: {
-    stock: ["pi"], model: { flag: "--model", choices: piModels,
+    stock: ["pi"], model: { flag: "--model", providerFlag: "--provider", choices: piModels,
       note: "The default model of each Pi 1.7.0 provider. Pi needs that provider signed in; pick other models in Pi with /model." },
     effort: { flag: "--thinking", values: ["off", "minimal", "low", "medium", "high", "xhigh", "max"] },
     skill: { flag: "--skill", kind: "file" }, role: "--append-system-prompt", resume: "pi",
@@ -142,10 +144,13 @@ function absolutePath(path: string) {
 }
 
 export function validateChoices(profile: Capability, choices: Choices) {
-  const { model, effort, skills, roleRef, memories } = choices;
+  const { model, modelProvider, effort, skills, roleRef, memories } = choices;
   const modelName = profile.model?.extendedContext ? model.replace(/\[1m\]$/, "") : model;
   if (model && (!profile.model || model.length > 200 || !/^[a-z0-9][a-z0-9._:/@+ -]*$/i.test(modelName))) {
     throw new Error(profile.reason ?? "Choose a valid model name supported by this launcher.");
+  }
+  if (modelProvider && (!profile.model?.providerFlag || !/^[a-z0-9][a-z0-9-]{0,99}$/.test(modelProvider) || !model.startsWith(`${modelProvider}/`))) {
+    throw new Error(profile.reason ?? "Choose a model listed for its provider.");
   }
   if (effort && !profile.effort?.values.includes(effort)) throw new Error(profile.reason ?? "This effort is not supported by this launcher.");
   if (skills.length && (!profile.skill || skills.length > skillLimit || !skills.every(skill => profile.skill?.kind === "name"
@@ -159,10 +164,13 @@ export function validateChoices(profile: Capability, choices: Choices) {
 function launchArgv(agent: Launcher, profile: Capability, choices: Choices, id: string, resume: boolean) {
   if (!agent.installed || !agent.run[0]) throw new Error("This launcher is not installed.");
   validateChoices(profile, choices);
-  const { model, effort, skills, roleRef, memories } = choices;
+  const { model, modelProvider, effort, skills, roleRef, memories } = choices;
   const argv = [...agent.run];
   if (agent.key === "hermes" && (effort || skills.length)) argv.push("chat");
-  if (model && profile.model) argv.push(profile.model.flag, model);
+  // Pi reads `provider/id` only as a hint; --provider pins the id to the listed provider.
+  if (model && modelProvider && profile.model?.providerFlag) {
+    argv.push(profile.model.providerFlag, modelProvider, profile.model.flag, model.slice(modelProvider.length + 1));
+  } else if (model && profile.model) argv.push(profile.model.flag, model);
   if (effort && profile.effort) argv.push(profile.effort.flag, agent.key === "codex" ? `model_reasoning_effort="${effort}"` : effort);
   if (profile.skill) for (const skill of skills) argv.push(profile.skill.flag, skill);
   if (roleRef && profile.role) argv.push(profile.role, roleRef);
@@ -175,7 +183,7 @@ export function newLaunch(agent: Launcher, target: Target, choices: Choices, id:
   if (!validId(id)) throw new Error("Invalid Astro instance ID.");
   const profile = capabilities(agent, target.machine);
   // Saved instances keep their original model for exact resume; a new launch takes only a listed one.
-  if (choices.model && !profile.model?.choices.some(choice => choice.value === choices.model)) {
+  if (choices.model && !profile.model?.choices.some(choice => choice.value === choices.model && (choice.provider ?? "") === (choices.modelProvider ?? ""))) {
     throw new Error(profile.reason ?? profile.modelReason ?? "Choose a model from this launcher's list.");
   }
   const instance: Instance = { id, provider: agent.key, cwd: target.cwd, machine: target.machine, choices };

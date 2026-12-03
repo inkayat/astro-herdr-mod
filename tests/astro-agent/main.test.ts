@@ -16,7 +16,11 @@ let folderPath: string | null = null;
 let failing = "";
 let pending: Promise<unknown>[] = [];
 let machineLayouts: { name: string | null; layout: string }[] = [];
+let focus: { space: string; cwd: string | null } | null = null;
+let activeSpace = "sp1";
+let heldChecks: { resolve(value: unknown): void; reject(error: Error): void }[] | null = null;
 const launched = () => sent.map(args => args.argv);
+const launchers = () => [["claude"], ["codex", "--no-daemon"], ["gemini"], ["hermes"], ["pi"]].map(run => ({ key: run[0], name: run[0], run, installed: true }));
 
 function element(id?: string): any {
   const node: any = new Proxy({}, {
@@ -51,15 +55,18 @@ mock.module("fs/promises", () => ({
     return Promise.resolve(true);
   },
 }));
-const space = (id: string, folder: string, machine: string | null, active = false) => ({ id, name: `${id} name`, folder, machine, active, tabs: [] });
+const space = (id: string, folder: string, machine: string | null) => ({ id, name: `${id} name`, folder, machine, active: id === activeSpace, tabs: [] });
 mock.module("herdr", () => ({
   appHome: () => "/app",
   checking: () => false,
   closeOverlay() {},
-  focused: () => null,
-  knownAgents: async ({ on }: { on: string | null }) => {
+  focused: () => focus,
+  knownAgents: ({ on }: { on: string | null }) => {
     checkedOn.push(on);
-    return [["claude"], ["codex", "--no-daemon"], ["gemini"], ["hermes"]].map(run => ({ key: run[0], name: run[0], run, installed: true }));
+    if (!heldChecks) return Promise.resolve(launchers());
+    const held = Promise.withResolvers();
+    heldChecks.push(held);
+    return held.promise;
   },
   machines: () => machineLayouts,
   pickFiles: async () => [rolePath],
@@ -70,7 +77,7 @@ mock.module("herdr", () => ({
     return Promise.resolve(stored);
   },
   run: (_: string, args: Sent) => { sent.push(args); },
-  spaces: () => [space("sp1", "/project", null, true), space("sp2", "/other", null), space("sp3", "/srv/app", "box"), space("sp4", "/srv/down", "down")],
+  spaces: () => [space("sp1", "/project", null), space("sp2", "/other", null), space("sp3", "/srv/app", "box"), space("sp4", "/srv/down", "down")],
   theme: () => ({}),
   writeTextFile: (_: string, text: string) => {
     if (failing === "write") throw new Error("stale /private/secret");
@@ -106,6 +113,7 @@ async function open() {
 
 beforeEach(() => {
   inputs = {}; sent = []; checkedOn = []; writes = 0; stored = null; rolePath = ""; folderPath = null; failing = ""; pending = [];
+  focus = null; activeSpace = "sp1"; heldChecks = null;
   machineLayouts = [{ name: null, layout: "ready" }, { name: "box", layout: "ready" }, { name: "down", layout: "unavailable" }];
 });
 
@@ -265,4 +273,57 @@ test("a launcher without a verified model list keeps the provider default and sa
   await click("agent:hermes");
   expect([...clicks.keys()].filter(id => id.startsWith("model:"))).toEqual([]);
   expect(texts.join("\n")).toMatch(/Hermes.*config\.yaml/);
+});
+
+test("a Pi model starts and resumes only on the provider it was listed for", async () => {
+  const click = await open();
+  await click("agent:pi");
+  await click("model:openrouter/moonshotai/kimi-k2.7-code");
+  await click("launch");
+  const [id] = JSON.parse(stored!).instances.map((instance: { id: string }) => instance.id);
+  const resume = await open();
+  await resume("mode:resume");
+  await resume(`resume:${id}`);
+  const session = id.slice(3);
+  expect(launched()).toEqual([
+    ["pi", "--provider", "openrouter", "--model", "moonshotai/kimi-k2.7-code", "--session-id", session],
+    ["pi", "--provider", "openrouter", "--model", "moonshotai/kimi-k2.7-code", "--session", session],
+  ]);
+});
+
+test("the focused folder is only the first choice; the workspace folder stays one click away", async () => {
+  focus = { space: "sp1", cwd: "/project/packages/app" };
+  const click = await open();
+  expect(texts).toContain("/project/packages/app");
+  await click("folder-reset");
+  await click("agent:gemini");
+  await click("launch");
+  expect(sent.map(args => args.folder)).toEqual(["/project"]);
+});
+
+test("a focused remote workspace starts in its workspace folder", async () => {
+  activeSpace = "sp3";
+  focus = { space: "sp3", cwd: "/home/me/elsewhere" };
+  const click = await open();
+  await click("agent:gemini");
+  await click("launch");
+  expect(sent).toEqual([{ space: "sp3", name: "gemini", folder: "/srv/app", argv: ["gemini"] }]);
+});
+
+test("only the newest launcher check decides what the dialog shows", async () => {
+  heldChecks = [];
+  const view = new AstroAgent() as any;
+  view.init(null, cx);
+  for (const id of ["space:sp3", "space:sp2"]) {
+    render(view);
+    clicks.get(id)!(null, cx);
+  }
+  expect(checkedOn).toEqual([null, "box", null]);
+  heldChecks[2].resolve([{ key: "gemini", name: "gemini", run: ["gemini"], installed: true }]);
+  heldChecks[1].resolve(launchers());
+  heldChecks[0].reject(new Error("late failure"));
+  await Promise.all(pending);
+  render(view);
+  expect(texts.join("\n")).not.toMatch(/Could not check/);
+  expect([...clicks.keys()].filter(id => id.startsWith("agent:"))).toEqual(["agent:gemini"]);
 });

@@ -76,7 +76,7 @@ var piModels = [
   "xiaomi-token-plan-cn/mimo-v2.6-pro",
   "xiaomi-token-plan-ams/mimo-v2.6-pro",
   "xiaomi-token-plan-sgp/mimo-v2.6-pro"
-].map((value) => ({ value, label: value }));
+].map((value) => ({ value, label: value, provider: value.slice(0, value.indexOf("/")) }));
 var geminiModels = [{ value: "auto", label: "Auto" }, { value: "pro", label: "Pro" }, { value: "flash", label: "Flash" }, { value: "flash-lite", label: "Flash-Lite" }];
 var profiles = new Map(Object.entries({
   claude: {
@@ -98,6 +98,7 @@ var profiles = new Map(Object.entries({
     stock: ["pi"],
     model: {
       flag: "--model",
+      providerFlag: "--provider",
       choices: piModels,
       note: "The default model of each Pi 1.7.0 provider. Pi needs that provider signed in; pick other models in Pi with /model."
     },
@@ -162,10 +163,13 @@ function absolutePath(path) {
   return path.length <= 4096 && !/[\x00-\x1f\x7f]/.test(path) && /^(?:\/|[a-z]:[\\/]|\\\\[^\\]+\\[^\\]+)/i.test(path);
 }
 function validateChoices(profile, choices) {
-  const { model, effort, skills, roleRef, memories } = choices;
+  const { model, modelProvider, effort, skills, roleRef, memories } = choices;
   const modelName = profile.model?.extendedContext ? model.replace(/\[1m\]$/, "") : model;
   if (model && (!profile.model || model.length > 200 || !/^[a-z0-9][a-z0-9._:/@+ -]*$/i.test(modelName))) {
     throw new Error(profile.reason ?? "Choose a valid model name supported by this launcher.");
+  }
+  if (modelProvider && (!profile.model?.providerFlag || !/^[a-z0-9][a-z0-9-]{0,99}$/.test(modelProvider) || !model.startsWith(`${modelProvider}/`))) {
+    throw new Error(profile.reason ?? "Choose a model listed for its provider.");
   }
   if (effort && !profile.effort?.values.includes(effort))
     throw new Error(profile.reason ?? "This effort is not supported by this launcher.");
@@ -181,11 +185,13 @@ function launchArgv(agent, profile, choices, id, resume) {
   if (!agent.installed || !agent.run[0])
     throw new Error("This launcher is not installed.");
   validateChoices(profile, choices);
-  const { model, effort, skills, roleRef, memories } = choices;
+  const { model, modelProvider, effort, skills, roleRef, memories } = choices;
   const argv = [...agent.run];
   if (agent.key === "hermes" && (effort || skills.length))
     argv.push("chat");
-  if (model && profile.model)
+  if (model && modelProvider && profile.model?.providerFlag) {
+    argv.push(profile.model.providerFlag, modelProvider, profile.model.flag, model.slice(modelProvider.length + 1));
+  } else if (model && profile.model)
     argv.push(profile.model.flag, model);
   if (effort && profile.effort)
     argv.push(profile.effort.flag, agent.key === "codex" ? `model_reasoning_effort="${effort}"` : effort);
@@ -204,7 +210,7 @@ function newLaunch(agent, target, choices, id) {
   if (!validId(id))
     throw new Error("Invalid Astro instance ID.");
   const profile = capabilities(agent, target.machine);
-  if (choices.model && !profile.model?.choices.some((choice) => choice.value === choices.model)) {
+  if (choices.model && !profile.model?.choices.some((choice) => choice.value === choices.model && (choice.provider ?? "") === (choices.modelProvider ?? ""))) {
     throw new Error(profile.reason ?? profile.modelReason ?? "Choose a model from this launcher's list.");
   }
   const instance = { id, provider: agent.key, cwd: target.cwd, machine: target.machine, choices };
@@ -248,7 +254,7 @@ function form(t, profile, f) {
   const missing = (reason) => note(t, profile.reason || reason);
   const skill = profile.skill;
   const atLimit = options.skills.length >= skillLimit;
-  return v_flex().gap(12).child(field("Model", profile.model ? v_flex().gap(4).child(h_flex().flex_wrap().gap(5).children([{ value: "", label: "Provider default" }, ...profile.model.choices].map(({ value, label }) => button(t, `model:${value}`, label, (cx) => update({ model: value }, cx), { disabled: busy, selected: options.model === value })))).child(note(t, profile.model.note)) : missing(profile.modelReason ?? "No verified model flag for this launcher."))).child(field("Effort", profile.effort ? v_flex().gap(4).child(h_flex().flex_wrap().gap(5).children(["", ...profile.effort.values].map((effort) => button(t, `effort:${effort}`, effort || "Default", (cx) => update({ effort }, cx), { disabled: busy, selected: options.effort === effort })))).child(note(t, "Available levels depend on the selected model and provider settings.")) : missing("No verified per-launch effort flag."))).child(field("Skills", skill ? v_flex().gap(5).when(skill.kind === "name", (el) => el.child(input(t, f.skillName, "Installed skill name", busy || atLimit))).child(h_flex().flex_wrap().gap(5).child(button(t, "skill-add", skill.kind === "name" ? "Add installed skill" : skill.kind === "plugin" ? "Choose skill plugin folder" : "Choose skill files", f.pickSkill, { disabled: busy || atLimit }))).children(options.skills.map((path, i) => button(t, `skill:${i}`, `Remove ${path}`, (cx) => update({ skills: options.skills.filter((_, n) => n !== i) }, cx), { disabled: busy }).truncate())).child(note(t, atLimit ? `Limit: ${skillLimit} skills.` : skill.kind === "plugin" ? "Choose trusted Claude plugin folders containing skills. A plugin can supply more than skills." : skill.kind === "file" ? "Select trusted SKILL.md files." : "Enter the name of a skill already installed in Hermes.")) : missing("No verified per-launch skill selector. Provider skill discovery is unchanged."))).child(field("Role / instructions", profile.role ? v_flex().gap(5).child(h_flex().flex_wrap().gap(5).child(button(t, "role-pick", "Choose instructions file", f.pickRole, { disabled: busy })).when(options.roleRef, (el) => el.child(button(t, "role-clear", "Clear", (cx) => update({ roleRef: "" }, cx), { disabled: busy })))).child(note(t, options.roleRef || "The provider reads the selected file. Astro saves only its path.")) : missing("No verified additive instructions-file flag. Astro does not pass inline instructions through terminal argv."))).child(field("Provider memory", v_flex().gap(5).child(note(t, profile.memory)).when(profile.memories, (el) => el.child(h_flex().flex_wrap().gap(5).child(button(t, "memory-default", "Provider settings", (cx) => update({ memories: false }, cx), { disabled: busy, selected: !options.memories })).child(button(t, "memory-enable", "Enable memories for launch", (cx) => update({ memories: true }, cx), { disabled: busy, selected: options.memories })))))).child(field("Conversation resume", note(t, profile.conversation)));
+  return v_flex().gap(12).child(field("Model", profile.model ? v_flex().gap(4).child(h_flex().flex_wrap().gap(5).children([{ value: "", label: "Provider default", provider: undefined }, ...profile.model.choices].map(({ value, label, provider }) => button(t, `model:${value}`, label, (cx) => update({ model: value, modelProvider: provider }, cx), { disabled: busy, selected: options.model === value })))).child(note(t, profile.model.note)) : missing(profile.modelReason ?? "No verified model flag for this launcher."))).child(field("Effort", profile.effort ? v_flex().gap(4).child(h_flex().flex_wrap().gap(5).children(["", ...profile.effort.values].map((effort) => button(t, `effort:${effort}`, effort || "Default", (cx) => update({ effort }, cx), { disabled: busy, selected: options.effort === effort })))).child(note(t, "Available levels depend on the selected model and provider settings.")) : missing("No verified per-launch effort flag."))).child(field("Skills", skill ? v_flex().gap(5).when(skill.kind === "name", (el) => el.child(input(t, f.skillName, "Installed skill name", busy || atLimit))).child(h_flex().flex_wrap().gap(5).child(button(t, "skill-add", skill.kind === "name" ? "Add installed skill" : skill.kind === "plugin" ? "Choose skill plugin folder" : "Choose skill files", f.pickSkill, { disabled: busy || atLimit }))).children(options.skills.map((path, i) => button(t, `skill:${i}`, `Remove ${path}`, (cx) => update({ skills: options.skills.filter((_, n) => n !== i) }, cx), { disabled: busy }).truncate())).child(note(t, atLimit ? `Limit: ${skillLimit} skills.` : skill.kind === "plugin" ? "Choose trusted Claude plugin folders containing skills. A plugin can supply more than skills." : skill.kind === "file" ? "Select trusted SKILL.md files." : "Enter the name of a skill already installed in Hermes.")) : missing("No verified per-launch skill selector. Provider skill discovery is unchanged."))).child(field("Role / instructions", profile.role ? v_flex().gap(5).child(h_flex().flex_wrap().gap(5).child(button(t, "role-pick", "Choose instructions file", f.pickRole, { disabled: busy })).when(options.roleRef, (el) => el.child(button(t, "role-clear", "Clear", (cx) => update({ roleRef: "" }, cx), { disabled: busy })))).child(note(t, options.roleRef || "The provider reads the selected file. Astro saves only its path.")) : missing("No verified additive instructions-file flag. Astro does not pass inline instructions through terminal argv."))).child(field("Provider memory", v_flex().gap(5).child(note(t, profile.memory)).when(profile.memories, (el) => el.child(h_flex().flex_wrap().gap(5).child(button(t, "memory-default", "Provider settings", (cx) => update({ memories: false }, cx), { disabled: busy, selected: !options.memories })).child(button(t, "memory-enable", "Enable memories for launch", (cx) => update({ memories: true }, cx), { disabled: busy, selected: options.memories })))))).child(field("Conversation resume", note(t, profile.conversation)));
 }
 
 // src/astro-agent/registry.ts
@@ -265,10 +271,10 @@ function decodeInstance(value) {
     throw invalid();
   if (resume !== undefined && (resume !== "claude" && resume !== "pi" || resume !== provider || machine !== null))
     throw invalid();
-  const { model, effort, skills, roleRef, memories } = choices;
-  if (!line(model, 200) || !line(effort, 32) || !Array.isArray(skills) || skills.length > skillLimit || !skills.every((skill) => line(skill, 4096)) || !line(roleRef, 4096) || typeof memories !== "boolean")
+  const { model, modelProvider, effort, skills, roleRef, memories } = choices;
+  if (!line(model, 200) || !line(effort, 32) || !Array.isArray(skills) || skills.length > skillLimit || !skills.every((skill) => line(skill, 4096)) || !line(roleRef, 4096) || typeof memories !== "boolean" || modelProvider !== undefined && !line(modelProvider, 100))
     throw invalid();
-  const clean = { model, effort, skills, roleRef, memories };
+  const clean = { model, effort, skills, roleRef, memories, ...modelProvider === undefined ? {} : { modelProvider } };
   return { id, provider, cwd, machine, choices: clean, ...resume === undefined ? {} : { resume } };
 }
 function decode(raw) {
@@ -323,7 +329,8 @@ var ready = (space) => machines().some((machine) => machine.name === space.machi
 
 class AstroAgent extends View {
   handle;
-  spaceFolder = "";
+  workspaceFolder = "";
+  launcherCheck = 0;
   skillName;
   target;
   launchers;
@@ -369,8 +376,9 @@ class AstroAgent extends View {
   selectSpace(space, cx) {
     const focus = focused();
     const reload = this.target?.machine !== space.machine || this.loadingError !== "";
-    this.spaceFolder = (focus?.space === space.id ? focus.cwd : null) ?? space.folder;
-    this.target = { space: space.id, machine: space.machine, cwd: this.spaceFolder };
+    this.workspaceFolder = space.folder;
+    const focusFolder = space.machine === null && focus?.space === space.id ? focus.cwd : null;
+    this.target = { space: space.id, machine: space.machine, cwd: focusFolder ?? space.folder };
     this.actionError = "";
     if (reload) {
       this.launchers = undefined;
@@ -378,6 +386,7 @@ class AstroAgent extends View {
       this.choices = defaults;
       this.loadingError = "";
       const machine = space.machine;
+      const check = ++this.launcherCheck;
       cx.spawn(async (cx2) => {
         let launchers;
         let error = "";
@@ -386,7 +395,7 @@ class AstroAgent extends View {
         } catch {
           error = "Could not check launchers on this machine. Choose the workspace again to retry.";
         }
-        if (this.target?.machine !== machine)
+        if (check !== this.launcherCheck)
           return;
         this.launchers = launchers;
         this.loadingError = error;
@@ -500,8 +509,8 @@ class AstroAgent extends View {
     const view = v_flex2().gap(12).child(field("Workspace", eligible.length ? h_flex2().flex_wrap().gap(5).children(eligible.map((space) => button(t, `space:${space.id}`, space.machine ? `${space.name} · ${space.machine}` : space.name, (cx) => this.selectSpace(space, cx), { disabled: this.busy, selected: target?.space === space.id }))) : note(t, "No workspace is ready. Open a Herdr space first.")));
     if (!target)
       return view;
-    return view.child(field("Project folder", this.mode === "resume" ? note(t, "A saved conversation reopens in its original folder.") : v_flex2().gap(5).child(note(t, target.cwd || "Home folder")).child(target.machine ? note(t, "Folders can be chosen only on this computer. Agents on another machine start in the workspace folder.") : h_flex2().flex_wrap().gap(5).child(button(t, "folder-pick", "Choose folder…", (cx) => this.pickProject(cx), { disabled: this.busy })).when(target.cwd !== this.spaceFolder, (el) => el.child(button(t, "folder-reset", "Use workspace folder", (cx) => {
-      this.target = { ...target, cwd: this.spaceFolder };
+    return view.child(field("Project folder", this.mode === "resume" ? note(t, "A saved conversation reopens in its original folder.") : v_flex2().gap(5).child(note(t, target.cwd || "Home folder")).child(target.machine ? note(t, "Folders can be chosen only on this computer. Agents on another machine start in the workspace folder.") : h_flex2().flex_wrap().gap(5).child(button(t, "folder-pick", "Choose folder…", (cx) => this.pickProject(cx), { disabled: this.busy })).when(target.cwd !== this.workspaceFolder, (el) => el.child(button(t, "folder-reset", "Use workspace folder", (cx) => {
+      this.target = { ...target, cwd: this.workspaceFolder };
       cx.notify();
     }, { disabled: this.busy }))))));
   }

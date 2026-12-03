@@ -66,3 +66,23 @@ test("unknown schemas and corrupt records fail closed instead of being overwritt
     await expect(store.list()).rejects.toThrow(/registry/i);
   });
 });
+
+test("a Pi model keeps its provider across a reload; a legacy record stays without one", async () => {
+  await isolatedStore(async (root, read, write) => {
+    const pi = { key: "pi", name: "Pi", run: ["pi"], installed: true };
+    const legacy = { id: "aa-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", provider: "pi", cwd: "/project", machine: null, resume: "pi" as const,
+      choices: { ...choices, model: "openai/gpt-6.2-sol" } };
+    const path = join(root, "astro-agent", "instances.json");
+    await write(path, JSON.stringify({ schema: "astro-agent-instances/1", instances: [legacy] }), null);
+    const store = registry(root, read, write);
+    const bound = newLaunch(pi, target, { ...choices, model: "anthropic/claude-opus-5-5", modelProvider: "anthropic" }, id).instance;
+    await store.add(bound);
+    expect((await registry(root, read, write).list()).map(instance => instance.choices)).toEqual([
+      { ...choices, model: "openai/gpt-6.2-sol" },
+      { ...choices, model: "anthropic/claude-opus-5-5", modelProvider: "anthropic" },
+    ]);
+    expect(JSON.parse((await read(path))!).instances[0].choices).not.toHaveProperty("modelProvider");
+    await write(path, JSON.stringify({ schema: "astro-agent-instances/1", instances: [{ ...legacy, choices: { ...legacy.choices, modelProvider: 7 } }] }), await read(path));
+    await expect(store.list()).rejects.toThrow(/registry/i);
+  });
+});

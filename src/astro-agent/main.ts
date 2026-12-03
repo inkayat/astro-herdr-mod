@@ -12,7 +12,9 @@ const ready = (space: SpaceInfo) => machines().some(machine => machine.name === 
 
 export default class AstroAgent extends View {
   private handle!: FocusHandle;
-  private spaceFolder = "";
+  /** SpaceInfo.folder: where the workspace starts new terminals. */
+  private workspaceFolder = "";
+  private launcherCheck = 0;
   private skillName!: InputState;
   private target?: Target;
   private launchers?: Launcher[];
@@ -51,12 +53,13 @@ export default class AstroAgent extends View {
     if (typeof id === "string") closeOverlay(id);
   }
 
-  /** Defaults to where the focused terminal is, else the workspace's own folder for new terminals. */
+  /** A local workspace starts in the focused terminal's folder when it has focus, else in its own folder. */
   private selectSpace(space: SpaceInfo, cx: Context) {
     const focus = focused();
     const reload = this.target?.machine !== space.machine || this.loadingError !== "";
-    this.spaceFolder = (focus?.space === space.id ? focus.cwd : null) ?? space.folder;
-    this.target = { space: space.id, machine: space.machine, cwd: this.spaceFolder };
+    this.workspaceFolder = space.folder;
+    const focusFolder = space.machine === null && focus?.space === space.id ? focus.cwd : null;
+    this.target = { space: space.id, machine: space.machine, cwd: focusFolder ?? space.folder };
     this.actionError = "";
     if (reload) {
       // Launchers and their options belong to the workspace's machine.
@@ -65,12 +68,13 @@ export default class AstroAgent extends View {
       this.choices = defaults;
       this.loadingError = "";
       const machine = space.machine;
+      const check = ++this.launcherCheck;
       cx.spawn(async cx => {
         let launchers: Launcher[] | undefined;
         let error = "";
         try { launchers = await knownAgents({ on: machine }); }
         catch { error = "Could not check launchers on this machine. Choose the workspace again to retry."; }
-        if (this.target?.machine !== machine) return;
+        if (check !== this.launcherCheck) return;
         this.launchers = launchers;
         this.loadingError = error;
         if (!this.closed) cx.notify();
@@ -183,8 +187,8 @@ export default class AstroAgent extends View {
           ? note(t, "Folders can be chosen only on this computer. Agents on another machine start in the workspace folder.")
           : h_flex().flex_wrap().gap(5)
             .child(button(t, "folder-pick", "Choose folder…", cx => this.pickProject(cx), { disabled: this.busy }))
-            .when(target.cwd !== this.spaceFolder, el => el.child(button(t, "folder-reset", "Use workspace folder", cx => {
-              this.target = { ...target, cwd: this.spaceFolder }; cx.notify();
+            .when(target.cwd !== this.workspaceFolder, el => el.child(button(t, "folder-reset", "Use workspace folder", cx => {
+              this.target = { ...target, cwd: this.workspaceFolder }; cx.notify();
             }, { disabled: this.busy }))))));
   }
 

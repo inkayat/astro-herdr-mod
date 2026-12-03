@@ -28,12 +28,14 @@ remove its palette command.
 
 ### Workspace and project folder
 
-The dialog starts in the shown space, in the focused terminal's folder (else
-the space's folder). **Workspace** lists the spaces whose machine is ready;
-choosing one moves to its folder and, for a space on another machine, checks
-that machine's launchers. **Choose folder…** picks a project folder on this
-computer; **Use workspace folder** goes back. Herdr's folder picker works only
-on this computer, so an agent in a remote space starts in the space's folder.
+The dialog starts in the shown space. A space on this computer starts in the
+focused terminal's folder, else in the space's own folder (where Herdr starts
+its new terminals); a space on another machine always starts in its own folder.
+**Workspace** lists the spaces whose machine is ready; choosing one moves to its
+folder and, for a space on another machine, checks that machine's launchers.
+**Choose folder…** picks a project folder on this computer; **Use workspace
+folder** returns to the space's own folder. Herdr's folder picker works only on
+this computer, so an agent in a remote space starts in the space's folder.
 Astro passes the space and folder to Herdr's native `tab.new`; no shell runs
 them. A saved conversation always reopens in its original folder.
 
@@ -55,11 +57,13 @@ the capability evidence, not a probe of the executable on your `PATH`.
 Models are picked from these fixed lists, never typed; **Provider default**
 passes no model flag. Each alias or model is the provider's own selector:
 Claude aliases such as `sonnet` follow the Claude provider (Sonnet 5.5 on the
-Anthropic API), and your plan or signed-in Pi providers decide what runs.
+Anthropic API), and your plan or signed-in Pi providers decide what runs. A Pi
+choice starts with `--provider` set to the provider it is listed under, so Pi
+cannot resolve it to another provider that serves the same model ID.
 Hermes has no model list here: it resolves names against the provider in its
 `config.yaml` and a remote catalog, which Astro does not read, so Hermes keeps
-its configured model. A saved conversation resumes with the model it was saved
-with.
+its configured model. A saved conversation resumes with the model (and Pi
+provider) it was saved with.
 
 For other launchers, the modal explains why Astro cannot offer a setting.
 Installed model support and effort limits remain the provider's decision.

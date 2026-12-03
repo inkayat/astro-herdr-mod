@@ -20,11 +20,24 @@ test ! -e "$app_home/mods/astro-agent" &&
   cp -R mods/astro-agent "$app_home/mods/astro-agent"
 ```
 
-In the command palette, choose **Astro Agent Oluştur**. The dialog lists Herdr's
+In the command palette, choose **Create Astro Agent**. The dialog lists Herdr's
 configured agents, marks uninstalled ones, and starts the chosen launcher in a
-native tab in the current space and folder. It does not change `+`, program
-defaults, or the agent's native status and lifecycle. Close the dialog to
-cancel; remove the mod folder to remove its palette command.
+native tab. It does not change `+`, program defaults, or the agent's native
+status and lifecycle. Close the dialog to cancel; remove the mod folder to
+remove its palette command.
+
+### Workspace and project folder
+
+The dialog starts in the shown space. A space on this computer starts in the
+focused terminal's folder, else in the space's own folder (where Herdr starts
+its new terminals); a space on another machine always starts in its own folder.
+**Workspace** lists the spaces whose machine is ready; choosing one moves to its
+folder and, for a space on another machine, checks that machine's launchers.
+**Choose folder…** picks a project folder on this computer; **Use workspace
+folder** returns to the space's own folder. Herdr's folder picker works only on
+this computer, so an agent in a remote space starts in the space's folder.
+Astro passes the space and folder to Herdr's native `tab.new`; no shell runs
+them. A saved conversation always reopens in its original folder.
 
 ### Provider options
 
@@ -35,11 +48,22 @@ the capability evidence, not a probe of the executable on your `PATH`.
 
 | Launcher | Per-launch choices | Conversation resume |
 | --- | --- | --- |
-| [Claude Code 2.1.335](https://code.claude.com/docs/en/cli-reference) | Model, effort, skill plugin folders, additive instructions file | Saved ID; no Astro auto-resume |
-| [Pi 1.7.0](https://github.com/badlogic/pi-mono/blob/v1.7.0/packages/coding-agent/docs/cli.md) | Model, thinking level, skill files, additive instructions file | Saved ID; [Pi can report native restore](https://github.com/badlogic/pi-mono/blob/v1.7.0/packages/coding-agent/src/modes/interactive/program-resume-reporter.ts) to [Core 0.1.23](https://github.com/herdrdev/herdr-core/blob/v0.1.23/CHANGELOG.md) once it saves the session |
-| [Codex 0.173.0](https://github.com/openai/codex/blob/rust-v0.173.0/codex-rs/cli/src/main.rs) | Model, effort, opt-in memories | In Codex; Astro does not read session files to find an ID |
-| [Hermes 0.23.6](https://github.com/NousResearch/hermes-agent/blob/v0.23.6/hermes_cli/_parser.py) | Model, effort, installed skill names | In Hermes; a session title is not an exact ID |
-| [Gemini CLI 0.72.0](https://github.com/google-gemini/gemini-cli/blob/v0.72.0/docs/cli/cli-reference.md) | Model | In Gemini; exact-ID launch and resume are not verified here |
+| [Claude Code 2.1.335](https://code.claude.com/docs/en/cli-reference) | [Model alias](https://code.claude.com/docs/en/model-config#model-aliases), effort, skill plugin folders, additive instructions file | Saved ID; no Astro auto-resume |
+| [Pi 1.7.0](https://github.com/badlogic/pi-mono/blob/v1.7.0/packages/coding-agent/docs/cli.md) | [Each provider's default model](https://github.com/badlogic/pi-mono/blob/v1.7.0/packages/coding-agent/src/core/model-resolver.ts), thinking level, skill files, additive instructions file | Saved ID; [Pi can report native restore](https://github.com/badlogic/pi-mono/blob/v1.7.0/packages/coding-agent/src/modes/interactive/program-resume-reporter.ts) to [Core 0.1.23](https://github.com/herdrdev/herdr-core/blob/v0.1.23/CHANGELOG.md) once it saves the session |
+| [Codex 0.173.0](https://github.com/openai/codex/blob/rust-v0.173.0/codex-rs/cli/src/main.rs) | [Listed model](https://github.com/openai/codex/blob/rust-v0.173.0/codex-rs/models-manager/models.json), effort, opt-in memories | In Codex; Astro does not read session files to find an ID |
+| [Hermes 0.23.6](https://github.com/NousResearch/hermes-agent/blob/v0.23.6/hermes_cli/_parser.py) | Effort, installed skill names | In Hermes; a session title is not an exact ID |
+| [Gemini CLI 0.72.0](https://github.com/google-gemini/gemini-cli/blob/v0.72.0/docs/cli/cli-reference.md) | [Model alias](https://github.com/google-gemini/gemini-cli/blob/v0.72.0/docs/cli/cli-reference.md#model-aliases) | In Gemini; exact-ID launch and resume are not verified here |
+
+Models are picked from these fixed lists, never typed; **Provider default**
+passes no model flag. Each alias or model is the provider's own selector:
+Claude aliases such as `sonnet` follow the Claude provider (Sonnet 5.5 on the
+Anthropic API), and your plan or signed-in Pi providers decide what runs. A Pi
+choice starts with `--provider` set to the provider it is listed under, so Pi
+cannot resolve it to another provider that serves the same model ID.
+Hermes has no model list here: it resolves names against the provider in its
+`config.yaml` and a remote catalog, which Astro does not read, so Hermes keeps
+its configured model. A saved conversation resumes with the model (and Pi
+provider) it was saved with.
 
 For other launchers, the modal explains why Astro cannot offer a setting.
 Installed model support and effort limits remain the provider's decision.
@@ -167,7 +191,7 @@ Requires [Bun](https://bun.sh) 1.3.14 for the development commands.
 | --- | --- |
 | `bun run build` | Regenerate `mods/astro-agent/main.js` from `src/astro-agent/` |
 | `bun run check` | Check the generated bundle, boundary lint, and run tests |
-| `bun test tests/astro-agent` | Provider argv, exact resume, and local instance persistence |
+| `bun test tests/astro-agent` | Provider argv, model lists, workspace and folder targets, exact resume, and local instance persistence |
 | `FMC_ROOT=<firstmate-config checkout> bun test tests/contract.test.js` | Drives the real `bin/fm-workflow` and checks the board's columns against its state files (opt-in) |
 
 `mods/astro-board/main.js` is the Herdr view. The logic it uses has no Herdr imports, so

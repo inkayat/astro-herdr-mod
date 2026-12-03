@@ -2,16 +2,19 @@ import { randomUUID } from "crypto";
 import { exists } from "fs/promises";
 import { View, div, type AsyncContext, type Context, type FocusHandle } from "gpui-kit";
 import { InputState, h_flex, v_flex } from "gpui-base";
-import { appHome, checking, closeOverlay, focused, knownAgents, pickFiles, pickFolder, props, readTextFile, run, spaces, theme, writeTextFile } from "herdr";
-import { button, form, note, type Theme } from "./form";
+import { appHome, checking, closeOverlay, focused, knownAgents, machines, pickFiles, pickFolder, props, readTextFile, run, spaces, theme, writeTextFile, type SpaceInfo } from "herdr";
+import { button, field, form, note, type Theme } from "./form";
 import { capabilities, newLaunch, resumeLaunch, validateChoices, type Choices, type Instance, type Launcher, type Target } from "./launch";
 import { registry, type Registry } from "./registry";
 
 const defaults: Choices = { model: "", effort: "", skills: [], roleRef: "", memories: false };
+const ready = (space: SpaceInfo) => machines().some(machine => machine.name === space.machine && machine.layout === "ready");
 
 export default class AstroAgent extends View {
   private handle!: FocusHandle;
-  private model!: InputState;
+  /** SpaceInfo.folder: where the workspace starts new terminals. */
+  private workspaceFolder = "";
+  private launcherCheck = 0;
   private skillName!: InputState;
   private target?: Target;
   private launchers?: Launcher[];
@@ -29,20 +32,12 @@ export default class AstroAgent extends View {
   init(_: unknown, cx: AsyncContext) {
     this.handle = cx.focus_handle();
     this.handle.focus();
-    this.model = InputState.new({ placeholder: "Provider default" });
     this.skillName = InputState.new({ placeholder: "e.g. code-review" });
     this.skillName.on("submit", (_, cx) => this.pickSkill(cx));
     if (checking()) return;
-    const space = spaces().find(space => space.active);
-    if (!space) return;
-    const focus = focused();
-    this.target = { space: space.id, machine: space.machine, cwd: (focus?.space === space.id ? focus.cwd : null) ?? space.folder };
     const store = this.store = registry(appHome(), readTextFile, writeTextFile);
-    cx.spawn(async cx => {
-      try { this.launchers = await knownAgents({ on: space.machine }); }
-      catch { this.loadingError = "Could not check launchers on this machine. Reopen this dialog to try again."; }
-      cx.notify();
-    });
+    const space = spaces().find(space => space.active);
+    if (space && ready(space)) this.selectSpace(space, cx);
     cx.spawn(async cx => {
       try { this.instances = await store.list(); }
       catch (error) { this.storeError = (error as Error).message; }
@@ -58,11 +53,40 @@ export default class AstroAgent extends View {
     if (typeof id === "string") closeOverlay(id);
   }
 
+  /** A local workspace starts in the focused terminal's folder when it has focus, else in its own folder. */
+  private selectSpace(space: SpaceInfo, cx: Context) {
+    const focus = focused();
+    const reload = this.target?.machine !== space.machine || this.loadingError !== "";
+    this.workspaceFolder = space.folder;
+    const focusFolder = space.machine === null && focus?.space === space.id ? focus.cwd : null;
+    this.target = { space: space.id, machine: space.machine, cwd: focusFolder ?? space.folder };
+    this.actionError = "";
+    if (reload) {
+      // Launchers and their options belong to the workspace's machine.
+      this.launchers = undefined;
+      this.agent = undefined;
+      this.choices = defaults;
+      this.loadingError = "";
+      const machine = space.machine;
+      const check = ++this.launcherCheck;
+      cx.spawn(async cx => {
+        let launchers: Launcher[] | undefined;
+        let error = "";
+        try { launchers = await knownAgents({ on: machine }); }
+        catch { error = "Could not check launchers on this machine. Choose the workspace again to retry."; }
+        if (check !== this.launcherCheck) return;
+        this.launchers = launchers;
+        this.loadingError = error;
+        if (!this.closed) cx.notify();
+      });
+    }
+    cx.notify();
+  }
+
   private select(agent: Launcher, cx: Context) {
     if (this.agent === agent) return;
     this.agent = agent;
     this.choices = defaults;
-    this.model.set_value("");
     this.skillName.set_value("");
     this.actionError = "";
     cx.notify();
@@ -123,7 +147,7 @@ export default class AstroAgent extends View {
     const store = this.store;
     this.action(cx, async () => {
       if (!instance && this.skillName.value().trim()) throw new Error("Add or clear the typed skill name before launching.");
-      const choices = instance?.choices ?? { ...this.choices, model: this.model.value().trim() };
+      const choices = instance?.choices ?? this.choices;
       const launch = instance
         ? { args: resumeLaunch(instance, agent, target), instance: null }
         : newLaunch(agent, target, choices, `aa-${randomUUID()}`);
@@ -134,11 +158,38 @@ export default class AstroAgent extends View {
         catch (error) { throw new Error(`${(error as Error).message} No launch was sent.`); }
       }
       if (this.closed) return;
-      if (!spaces().some(space => space.id === target.space && space.machine === target.machine)) throw new Error("The original space closed. Reopen Astro Agent in another space.");
+      if (!spaces().some(space => space.id === target.space && space.machine === target.machine)) throw new Error("The chosen workspace closed. Choose another workspace.");
       // `run` only queues this command. No returned tab ID, confirmation or retry.
       run("tab.new", launch.args);
       this.dismiss();
     });
+  }
+
+  private pickProject(cx: Context) {
+    this.action(cx, async () => {
+      const folder = await pickFolder({ prompt: "Use folder" });
+      if (folder && !this.closed && this.target) this.target = { ...this.target, cwd: folder };
+    });
+  }
+
+  private placeView(t: Theme, target: Target | undefined) {
+    const eligible = spaces().filter(ready);
+    const view = v_flex().gap(12).child(field("Workspace", eligible.length
+      ? h_flex().flex_wrap().gap(5).children(eligible.map(space => button(t, `space:${space.id}`,
+        space.machine ? `${space.name} · ${space.machine}` : space.name, cx => this.selectSpace(space, cx),
+        { disabled: this.busy, selected: target?.space === space.id })))
+      : note(t, "No workspace is ready. Open a Herdr space first.")));
+    if (!target) return view;
+    return view.child(field("Project folder", this.mode === "resume"
+      ? note(t, "A saved conversation reopens in its original folder.")
+      : v_flex().gap(5).child(note(t, target.cwd || "Home folder"))
+        .child(target.machine
+          ? note(t, "Folders can be chosen only on this computer. Agents on another machine start in the workspace folder.")
+          : h_flex().flex_wrap().gap(5)
+            .child(button(t, "folder-pick", "Choose folder…", cx => this.pickProject(cx), { disabled: this.busy }))
+            .when(target.cwd !== this.workspaceFolder, el => el.child(button(t, "folder-reset", "Use workspace folder", cx => {
+              this.target = { ...target, cwd: this.workspaceFolder }; cx.notify();
+            }, { disabled: this.busy }))))));
   }
 
   private newView(t: Theme, target: Target) {
@@ -151,7 +202,7 @@ export default class AstroAgent extends View {
           agent.installed ? agent.name : `${agent.name} · not installed`, cx => this.select(agent, cx),
           { disabled: this.busy || !agent.installed, selected: this.agent === agent }))));
     return agent ? view.child(form(t, capabilities(agent, target.machine), {
-      options: this.choices, model: this.model, skillName: this.skillName, busy: this.busy,
+      options: this.choices, skillName: this.skillName, busy: this.busy,
       update: (patch, cx) => this.updateChoices(patch, cx), pickSkill: cx => this.pickSkill(cx),
       pickRole: cx => this.action(cx, async () => {
         const paths = await pickFiles({ prompt: "Choose instructions file" });
@@ -186,14 +237,14 @@ export default class AstroAgent extends View {
     const agent = this.agent;
     const mode = this.mode;
     return v_flex().id("astro-agent").size_full().p(16).gap(10).bg(t.popover).text_color(t.foreground).text_size(13)
-      .track_focus(this.handle).role("dialog").accessibility_label("Astro Agent Oluştur")
-      .child(div().font_semibold().text_size(17).child("Astro Agent Oluştur"))
-      .child(note(t, target ? `Folder: ${target.cwd || "Home folder"}${target.machine ? ` · ${target.machine}` : ""}` : "Open a Herdr space first."))
+      .track_focus(this.handle).role("dialog").accessibility_label("Create Astro Agent")
+      .child(div().font_semibold().text_size(17).child("Create Astro Agent"))
       .when(target, el => el.child(h_flex().flex_wrap().gap(5).children((["new", "resume"] as const).map(next =>
         button(t, `mode:${next}`, next === "new" ? "New agent" : "Saved conversations", cx => {
           this.mode = next; this.actionError = ""; cx.notify();
         }, { disabled: this.busy, selected: mode === next })))))
-      .child(v_flex().id("astro-agent-fields").flex_1().min_h(0).overflow_y_scrollbar().pb(5)
+      .child(v_flex().id("astro-agent-fields").flex_1().min_h(0).overflow_y_scrollbar().pb(5).gap(12)
+        .child(this.placeView(t, target))
         .when(target, el => el.child(mode === "new" ? this.newView(t, target!) : this.savedView(t, target!))))
       .when(this.actionError, el => el.child(div().text_color(t.blocked).child(this.actionError)))
       .child(h_flex().gap(8).justify_end()

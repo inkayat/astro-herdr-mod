@@ -1,20 +1,21 @@
 import { describe, expect, test } from "bun:test";
-import { capabilities, newLaunch, resumeLaunch, type Choices } from "../../src/astro-agent/launch";
+import { capabilities, newLaunch, resumeLaunch, type Choices, type Instance } from "../../src/astro-agent/launch";
 
 const id = "aa-12345678-8123-4567-8123-123456789abc";
 const target = { space: "sp1", cwd: "/work/it's $sample", machine: null };
 const defaults = { model: "", effort: "", skills: [], roleRef: "", memories: false };
 const agent = (key: string, run = [key]) => ({ key, name: key, run, installed: true });
+const stock = (key: string) => agent(key, key === "codex" ? ["codex", "--no-daemon"] : [key]);
 const cases: { key: string; base?: string[]; selections: Partial<Choices>; argv: string[] }[] = [
   { key: "claude", selections: { model: "sonnet", effort: "high", skills: ["/my plugins/skills $(literal)"], roleRef: "/roles/ops 'notes'.md" },
     argv: ["claude", "--model", "sonnet", "--effort", "high", "--plugin-dir", "/my plugins/skills $(literal)", "--append-system-prompt-file", "/roles/ops 'notes'.md", "--session-id", "12345678-8123-4567-8123-123456789abc"] },
-  { key: "pi", selections: { model: "openai/gpt-5.4", effort: "xhigh", skills: ["/skills/a/SKILL.md", "/skills/b/SKILL.md"], roleRef: "/role.md" },
-    argv: ["pi", "--model", "openai/gpt-5.4", "--thinking", "xhigh", "--skill", "/skills/a/SKILL.md", "--skill", "/skills/b/SKILL.md", "--append-system-prompt", "/role.md", "--session-id", "12345678-8123-4567-8123-123456789abc"] },
-  { key: "codex", base: ["codex", "--no-daemon"], selections: { model: "gpt-5.4", effort: "high", memories: true },
-    argv: ["codex", "--no-daemon", "--model", "gpt-5.4", "-c", "model_reasoning_effort=\"high\"", "--enable", "memories"] },
-  { key: "hermes", selections: { model: "anthropic/claude-sonnet-4", effort: "ultra", skills: ["code-review", "triage"] },
-    argv: ["hermes", "chat", "--model", "anthropic/claude-sonnet-4", "--reasoning", "ultra", "--skills", "code-review", "--skills", "triage"] },
-  { key: "gemini", selections: { model: "flash" }, argv: ["gemini", "--model", "flash"] },
+  { key: "pi", selections: { model: "openai-codex/gpt-6.2-sol", modelProvider: "openai-codex", effort: "xhigh", skills: ["/skills/a/SKILL.md", "/skills/b/SKILL.md"], roleRef: "/role.md" },
+    argv: ["pi", "--provider", "openai-codex", "--model", "gpt-6.2-sol", "--thinking", "xhigh", "--skill", "/skills/a/SKILL.md", "--skill", "/skills/b/SKILL.md", "--append-system-prompt", "/role.md", "--session-id", "12345678-8123-4567-8123-123456789abc"] },
+  { key: "codex", base: ["codex", "--no-daemon"], selections: { model: "gpt-6.2-sol", effort: "high", memories: true },
+    argv: ["codex", "--no-daemon", "--model", "gpt-6.2-sol", "-c", "model_reasoning_effort=\"high\"", "--enable", "memories"] },
+  { key: "hermes", selections: { effort: "ultra", skills: ["code-review", "triage"] },
+    argv: ["hermes", "chat", "--reasoning", "ultra", "--skills", "code-review", "--skills", "triage"] },
+  { key: "gemini", selections: { model: "flash-lite" }, argv: ["gemini", "--model", "flash-lite"] },
 ];
 
 describe("stock launch plans", () => {
@@ -38,6 +39,7 @@ describe("stock launch plans", () => {
     const remote = { ...target, machine: "other", cwd: "" };
     expect(newLaunch(agent("pi"), remote, defaults, id).args).toEqual({ space: "sp1", name: "pi", folder: "", argv: ["pi"] });
     expect(() => newLaunch(agent("pi"), remote, { ...defaults, effort: "high" }, id)).toThrow(/remote/i);
+    expect(() => newLaunch(agent("codex", ["codex", "--no-daemon"]), remote, { ...defaults, model: "gpt-6.2-sol" }, id)).toThrow(/remote/i);
     expect(capabilities(agent("pi", ["pi", "--no-session"]), null).resume).toBeUndefined();
   });
 
@@ -51,15 +53,46 @@ describe("stock launch plans", () => {
   });
 });
 
-test("only Claude accepts the extended-context model suffix", () => {
-  const claude = agent("claude");
-  const plan = newLaunch(claude, target, { ...defaults, model: "sonnet[1m]" }, id);
-  expect(plan.args.argv).toContain("sonnet[1m]");
-  expect(resumeLaunch(plan.instance, claude, target).argv).toContain("sonnet[1m]");
-  for (const model of ["[1m]", "-x[1m]", "sonnet[2m]", "sonnet[1m]x", "son[1m]net", `${"a".repeat(197)}[1m]`]) {
-    expect(() => newLaunch(claude, target, { ...defaults, model }, id)).toThrow(/model/i);
+test("a new launch accepts only a model the launcher lists", () => {
+  for (const [key, model] of [["claude", "opus[1m]"], ["claude", "fable"], ["codex", "gpt-5.5"], ["gemini", "auto"]]) {
+    expect(newLaunch(stock(key), target, { ...defaults, model }, id).args.argv).toContain(model);
   }
-  expect(() => newLaunch(agent("pi"), target, { ...defaults, model: "sonnet[1m]" }, id)).toThrow(/model/i);
+  for (const [key, model] of [["claude", "sonnet[2m]"], ["claude", "claude-sonnet-4"], ["codex", "gpt-5.4"], ["codex", "gpt-daybreak-blue-latest"],
+    ["pi", "openai/gpt-5.4"], ["pi", "sonnet"], ["gemini", "gemini-2.5-pro"], ["hermes", "anthropic/claude-sonnet-4"]]) {
+    expect(() => newLaunch(stock(key), target, { ...defaults, model }, id)).toThrow(/model/i);
+  }
+});
+
+test("a new Pi model is bound to the provider it is listed for", () => {
+  const model = "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b";
+  expect(newLaunch(agent("pi"), target, { ...defaults, model, modelProvider: "nvidia" }, id).args.argv)
+    .toEqual(["pi", "--provider", "nvidia", "--model", "nvidia/nemotron-3.5-super-vl-120b-a12b", "--session-id", "12345678-8123-4567-8123-123456789abc"]);
+  for (const modelProvider of [undefined, "", "openrouter", "nvidia/nvidia"]) {
+    expect(() => newLaunch(agent("pi"), target, { ...defaults, model, modelProvider }, id)).toThrow(/model/i);
+  }
+  expect(() => newLaunch(agent("claude"), target, { ...defaults, model: "sonnet", modelProvider: "anthropic" }, id)).toThrow(/model/i);
+});
+
+test("a saved conversation resumes with its saved model, even one no longer listed", () => {
+  const saved: Instance = { id, provider: "claude", cwd: "/project", machine: null, resume: "claude",
+    choices: { ...defaults, model: "claude-sonnet-4-5[1m]" } };
+  expect(resumeLaunch(saved, agent("claude"), target).argv)
+    .toEqual(["claude", "--model", "claude-sonnet-4-5[1m]", "--resume", "12345678-8123-4567-8123-123456789abc"]);
+  for (const model of ["--no-session", "[1m]", "sonnet[2m]"]) {
+    expect(() => resumeLaunch({ ...saved, choices: { ...defaults, model } }, agent("claude"), target)).toThrow(/model/i);
+  }
+  expect(() => resumeLaunch({ ...saved, provider: "pi", resume: "pi", choices: { ...defaults, model: "sonnet[1m]" } }, agent("pi"), target)).toThrow(/model/i);
+});
+
+test("a saved Pi model resumes on its saved provider, and a legacy one exactly as saved", () => {
+  const saved: Instance = { id, provider: "pi", cwd: "/project", machine: null, resume: "pi", choices: { ...defaults, model: "openai/gpt-6.2-sol" } };
+  expect(resumeLaunch(saved, agent("pi"), target).argv)
+    .toEqual(["pi", "--model", "openai/gpt-6.2-sol", "--session", "12345678-8123-4567-8123-123456789abc"]);
+  expect(resumeLaunch({ ...saved, choices: { ...saved.choices, modelProvider: "openai" } }, agent("pi"), target).argv)
+    .toEqual(["pi", "--provider", "openai", "--model", "gpt-6.2-sol", "--session", "12345678-8123-4567-8123-123456789abc"]);
+  for (const modelProvider of ["--offline", "openrouter", "openai/gpt-6.2-sol"]) {
+    expect(() => resumeLaunch({ ...saved, choices: { ...saved.choices, modelProvider } }, agent("pi"), target)).toThrow(/model/i);
+  }
 });
 
 test("saved Claude and Pi sessions resume by exact ID, never by latest or create-if-missing", () => {

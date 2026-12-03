@@ -1,5 +1,5 @@
-// Static guard for each module's boundary: what a mod may import from Herdr, and the
-// capabilities it must never use (timers, programs, network, writes).
+// Static guard for each module's boundary: what each mod may import from Herdr and the
+// host, and what no mod may use (timers, fetch, network modules, direct fs writes).
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 

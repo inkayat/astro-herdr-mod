@@ -4,17 +4,89 @@ import { randomUUID } from "crypto";
 import { exists } from "fs/promises";
 import { View, div as div2 } from "gpui-kit";
 import { InputState, h_flex as h_flex2, v_flex as v_flex2 } from "gpui-base";
-import { appHome, checking, closeOverlay, focused, knownAgents, pickFiles, pickFolder, props, readTextFile, run, spaces, theme, writeTextFile } from "herdr";
+import { appHome, checking, closeOverlay, focused, knownAgents, machines, pickFiles, pickFolder, props, readTextFile, run, spaces, theme, writeTextFile } from "herdr";
 
 // src/astro-agent/form.ts
 import { div } from "gpui-kit";
 import { Button, Input, h_flex, v_flex } from "gpui-base";
 
 // src/astro-agent/launch.ts
+var claudeModels = [
+  { value: "opus", label: "Opus" },
+  { value: "sonnet", label: "Sonnet" },
+  { value: "haiku", label: "Haiku" },
+  { value: "fable", label: "Fable" },
+  { value: "opus[1m]", label: "Opus 1M" },
+  { value: "sonnet[1m]", label: "Sonnet 1M" },
+  { value: "opusplan", label: "Opus plan, Sonnet build" }
+];
+var codexModels = [
+  { value: "gpt-6.2-sol", label: "GPT-6.2-Sol" },
+  { value: "gpt-6.2-astra", label: "GPT-6.2-Astra" },
+  { value: "gpt-6.1-terra", label: "GPT-6.1 Terra" },
+  { value: "gpt-6.1-sol", label: "GPT-6.1-Sol" },
+  { value: "gpt-6-astra", label: "GPT-6-Astra" },
+  { value: "gpt-6-sol", label: "GPT-6-Sol" },
+  { value: "gpt-6-luna", label: "GPT-6-Luna" },
+  { value: "gpt-5.6-sol", label: "GPT-5.6-Sol" },
+  { value: "gpt-5.6-terra", label: "GPT-5.6-Terra" },
+  { value: "gpt-5.6-luna", label: "GPT-5.6-Luna" },
+  { value: "gpt-5.5", label: "GPT-5.5" }
+];
+var piModels = [
+  "amazon-bedrock/us.anthropic.claude-opus-5-5",
+  "ant-ling/Ling-3.1-flash",
+  "anthropic/claude-opus-5-5",
+  "openai/gpt-6.2-sol",
+  "azure/gpt-6.2-sol",
+  "openai-codex/gpt-6.2-sol",
+  "radius/balanced",
+  "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b",
+  "deepseek/deepseek-v4-pro",
+  "google/gemini-4-argon",
+  "google-vertex/gemini-4-argon",
+  "github-copilot/gpt-6.1-sol",
+  "openrouter/moonshotai/kimi-k2.7-code",
+  "vercel-ai-gateway/zai/glm-5.3",
+  "xai/grok-4.7",
+  "groq/openai/gpt-oss-120b",
+  "cerebras/gpt-oss-120b",
+  "zai/glm-5.3",
+  "zai-coding-cn/glm-5.3",
+  "mistral/mistral-medium-latest",
+  "minimax/MiniMax-M3",
+  "minimax-cn/MiniMax-M3",
+  "moonshotai/kimi-k2.7-code",
+  "moonshotai-cn/kimi-k2.7-code",
+  "huggingface/moonshotai/Kimi-K2.7-Code",
+  "fireworks/accounts/fireworks/models/kimi-k3",
+  "together/moonshotai/Kimi-K3",
+  "baseten/zai-org/GLM-5.3",
+  "opencode/kimi-k2.7-code",
+  "opencode-go/kimi-k3.1-pro",
+  "kimi-coding/kimi-for-coding",
+  "meta/muse-spark-1.3",
+  "cloudflare-workers-ai/@cf/zai-org/glm-5.3",
+  "cloudflare-ai-gateway/workers-ai/@cf/zai-org/glm-5.3",
+  "qwen-token-plan/qwen3.8-max",
+  "qwen-token-plan-cn/qwen3.8-max",
+  "qwen-token-plan-individual/qwen3.8-max",
+  "qwen-token-plan-individual-cn/qwen3.8-max",
+  "xiaomi/mimo-v2.6-pro",
+  "xiaomi-token-plan-cn/mimo-v2.6-pro",
+  "xiaomi-token-plan-ams/mimo-v2.6-pro",
+  "xiaomi-token-plan-sgp/mimo-v2.6-pro"
+].map((value) => ({ value, label: value }));
+var geminiModels = [{ value: "auto", label: "Auto" }, { value: "pro", label: "Pro" }, { value: "flash", label: "Flash" }, { value: "flash-lite", label: "Flash-Lite" }];
 var profiles = new Map(Object.entries({
   claude: {
     stock: ["claude"],
-    model: { flag: "--model", hint: "e.g. sonnet", extendedContext: true },
+    model: {
+      flag: "--model",
+      choices: claudeModels,
+      extendedContext: true,
+      note: "Aliases follow your Claude provider. On the Anthropic API: Opus 5.5, Sonnet 5.5, Haiku 5.5 and Fable 5.2."
+    },
     effort: { flag: "--effort", values: ["low", "medium", "high", "xhigh", "max", "ultracode"] },
     skill: { flag: "--plugin-dir", kind: "plugin" },
     role: "--append-system-prompt-file",
@@ -24,7 +96,11 @@ var profiles = new Map(Object.entries({
   },
   pi: {
     stock: ["pi"],
-    model: { flag: "--model", hint: "e.g. openai/gpt-5.4" },
+    model: {
+      flag: "--model",
+      choices: piModels,
+      note: "The default model of each Pi 1.7.0 provider. Pi needs that provider signed in; pick other models in Pi with /model."
+    },
     effort: { flag: "--thinking", values: ["off", "minimal", "low", "medium", "high", "xhigh", "max"] },
     skill: { flag: "--skill", kind: "file" },
     role: "--append-system-prompt",
@@ -34,7 +110,11 @@ var profiles = new Map(Object.entries({
   },
   codex: {
     stock: ["codex", "--no-daemon"],
-    model: { flag: "--model", hint: "e.g. gpt-5.4" },
+    model: {
+      flag: "--model",
+      choices: codexModels,
+      note: "The models Codex 0.173.0 lists. Your plan decides which ones you can use."
+    },
     effort: { flag: "-c", values: ["none", "minimal", "low", "medium", "high", "xhigh", "max"] },
     memories: true,
     memory: "Codex manages AGENTS.md and account-local memories. Opt in for this launch or leave settings unchanged.",
@@ -42,7 +122,7 @@ var profiles = new Map(Object.entries({
   },
   hermes: {
     stock: ["hermes"],
-    model: { flag: "--model", hint: "e.g. anthropic/claude-sonnet-4" },
+    modelReason: "Hermes resolves model names against the provider in its config.yaml and a remote catalog, which Astro does not read. Hermes uses its configured model.",
     effort: { flag: "--reasoning", values: ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"] },
     skill: { flag: "--skills", kind: "name" },
     memory: "Hermes manages MEMORY.md and USER.md in its provider profile.",
@@ -50,7 +130,11 @@ var profiles = new Map(Object.entries({
   },
   gemini: {
     stock: ["gemini"],
-    model: { flag: "--model", hint: "e.g. flash" },
+    model: {
+      flag: "--model",
+      choices: geminiModels,
+      note: "Gemini CLI 0.72.0 aliases. Gemini resolves each one to a model your account can use."
+    },
     memory: "Gemini manages persistent context such as GEMINI.md. Astro does not change Gemini settings.",
     conversation: "Resume in Gemini itself. Astro has no verified exact-ID launch and resume contract."
   },
@@ -99,7 +183,7 @@ function launchArgv(agent, profile, choices, id, resume) {
   validateChoices(profile, choices);
   const { model, effort, skills, roleRef, memories } = choices;
   const argv = [...agent.run];
-  if (agent.key === "hermes" && (model || effort || skills.length))
+  if (agent.key === "hermes" && (effort || skills.length))
     argv.push("chat");
   if (model && profile.model)
     argv.push(profile.model.flag, model);
@@ -120,6 +204,9 @@ function newLaunch(agent, target, choices, id) {
   if (!validId(id))
     throw new Error("Invalid Astro instance ID.");
   const profile = capabilities(agent, target.machine);
+  if (choices.model && !profile.model?.choices.some((choice) => choice.value === choices.model)) {
+    throw new Error(profile.reason ?? profile.modelReason ?? "Choose a model from this launcher's list.");
+  }
   const instance = { id, provider: agent.key, cwd: target.cwd, machine: target.machine, choices };
   if (profile.resume)
     instance.resume = profile.resume;
@@ -161,7 +248,7 @@ function form(t, profile, f) {
   const missing = (reason) => note(t, profile.reason || reason);
   const skill = profile.skill;
   const atLimit = options.skills.length >= skillLimit;
-  return v_flex().gap(12).child(field("Model", profile.model ? v_flex().gap(4).child(input(t, f.model, "Model", busy)).child(note(t, `Leave empty for provider default (${profile.model.hint}).`)) : missing("No verified model flag for this launcher."))).child(field("Effort", profile.effort ? v_flex().gap(4).child(h_flex().flex_wrap().gap(5).children(["", ...profile.effort.values].map((effort) => button(t, `effort:${effort}`, effort || "Default", (cx) => update({ effort }, cx), { disabled: busy, selected: options.effort === effort })))).child(note(t, "Available levels depend on the selected model and provider settings.")) : missing("No verified per-launch effort flag."))).child(field("Skills", skill ? v_flex().gap(5).when(skill.kind === "name", (el) => el.child(input(t, f.skillName, "Installed skill name", busy || atLimit))).child(h_flex().flex_wrap().gap(5).child(button(t, "skill-add", skill.kind === "name" ? "Add installed skill" : skill.kind === "plugin" ? "Choose skill plugin folder" : "Choose skill files", f.pickSkill, { disabled: busy || atLimit }))).children(options.skills.map((path, i) => button(t, `skill:${i}`, `Remove ${path}`, (cx) => update({ skills: options.skills.filter((_, n) => n !== i) }, cx), { disabled: busy }).truncate())).child(note(t, atLimit ? `Limit: ${skillLimit} skills.` : skill.kind === "plugin" ? "Choose trusted Claude plugin folders containing skills. A plugin can supply more than skills." : skill.kind === "file" ? "Select trusted SKILL.md files." : "Enter the name of a skill already installed in Hermes.")) : missing("No verified per-launch skill selector. Provider skill discovery is unchanged."))).child(field("Role / instructions", profile.role ? v_flex().gap(5).child(h_flex().flex_wrap().gap(5).child(button(t, "role-pick", "Choose instructions file", f.pickRole, { disabled: busy })).when(options.roleRef, (el) => el.child(button(t, "role-clear", "Clear", (cx) => update({ roleRef: "" }, cx), { disabled: busy })))).child(note(t, options.roleRef || "The provider reads the selected file. Astro saves only its path.")) : missing("No verified additive instructions-file flag. Astro does not pass inline instructions through terminal argv."))).child(field("Provider memory", v_flex().gap(5).child(note(t, profile.memory)).when(profile.memories, (el) => el.child(h_flex().flex_wrap().gap(5).child(button(t, "memory-default", "Provider settings", (cx) => update({ memories: false }, cx), { disabled: busy, selected: !options.memories })).child(button(t, "memory-enable", "Enable memories for launch", (cx) => update({ memories: true }, cx), { disabled: busy, selected: options.memories })))))).child(field("Conversation resume", note(t, profile.conversation)));
+  return v_flex().gap(12).child(field("Model", profile.model ? v_flex().gap(4).child(h_flex().flex_wrap().gap(5).children([{ value: "", label: "Provider default" }, ...profile.model.choices].map(({ value, label }) => button(t, `model:${value}`, label, (cx) => update({ model: value }, cx), { disabled: busy, selected: options.model === value })))).child(note(t, profile.model.note)) : missing(profile.modelReason ?? "No verified model flag for this launcher."))).child(field("Effort", profile.effort ? v_flex().gap(4).child(h_flex().flex_wrap().gap(5).children(["", ...profile.effort.values].map((effort) => button(t, `effort:${effort}`, effort || "Default", (cx) => update({ effort }, cx), { disabled: busy, selected: options.effort === effort })))).child(note(t, "Available levels depend on the selected model and provider settings.")) : missing("No verified per-launch effort flag."))).child(field("Skills", skill ? v_flex().gap(5).when(skill.kind === "name", (el) => el.child(input(t, f.skillName, "Installed skill name", busy || atLimit))).child(h_flex().flex_wrap().gap(5).child(button(t, "skill-add", skill.kind === "name" ? "Add installed skill" : skill.kind === "plugin" ? "Choose skill plugin folder" : "Choose skill files", f.pickSkill, { disabled: busy || atLimit }))).children(options.skills.map((path, i) => button(t, `skill:${i}`, `Remove ${path}`, (cx) => update({ skills: options.skills.filter((_, n) => n !== i) }, cx), { disabled: busy }).truncate())).child(note(t, atLimit ? `Limit: ${skillLimit} skills.` : skill.kind === "plugin" ? "Choose trusted Claude plugin folders containing skills. A plugin can supply more than skills." : skill.kind === "file" ? "Select trusted SKILL.md files." : "Enter the name of a skill already installed in Hermes.")) : missing("No verified per-launch skill selector. Provider skill discovery is unchanged."))).child(field("Role / instructions", profile.role ? v_flex().gap(5).child(h_flex().flex_wrap().gap(5).child(button(t, "role-pick", "Choose instructions file", f.pickRole, { disabled: busy })).when(options.roleRef, (el) => el.child(button(t, "role-clear", "Clear", (cx) => update({ roleRef: "" }, cx), { disabled: busy })))).child(note(t, options.roleRef || "The provider reads the selected file. Astro saves only its path.")) : missing("No verified additive instructions-file flag. Astro does not pass inline instructions through terminal argv."))).child(field("Provider memory", v_flex().gap(5).child(note(t, profile.memory)).when(profile.memories, (el) => el.child(h_flex().flex_wrap().gap(5).child(button(t, "memory-default", "Provider settings", (cx) => update({ memories: false }, cx), { disabled: busy, selected: !options.memories })).child(button(t, "memory-enable", "Enable memories for launch", (cx) => update({ memories: true }, cx), { disabled: busy, selected: options.memories })))))).child(field("Conversation resume", note(t, profile.conversation)));
 }
 
 // src/astro-agent/registry.ts
@@ -232,10 +319,11 @@ function registry(appHome, read, write) {
 
 // src/astro-agent/main.ts
 var defaults = { model: "", effort: "", skills: [], roleRef: "", memories: false };
+var ready = (space) => machines().some((machine) => machine.name === space.machine && machine.layout === "ready");
 
 class AstroAgent extends View {
   handle;
-  model;
+  spaceFolder = "";
   skillName;
   target;
   launchers;
@@ -252,25 +340,14 @@ class AstroAgent extends View {
   init(_, cx) {
     this.handle = cx.focus_handle();
     this.handle.focus();
-    this.model = InputState.new({ placeholder: "Provider default" });
     this.skillName = InputState.new({ placeholder: "e.g. code-review" });
     this.skillName.on("submit", (_2, cx2) => this.pickSkill(cx2));
     if (checking())
       return;
-    const space = spaces().find((space2) => space2.active);
-    if (!space)
-      return;
-    const focus = focused();
-    this.target = { space: space.id, machine: space.machine, cwd: (focus?.space === space.id ? focus.cwd : null) ?? space.folder };
     const store = this.store = registry(appHome(), readTextFile, writeTextFile);
-    cx.spawn(async (cx2) => {
-      try {
-        this.launchers = await knownAgents({ on: space.machine });
-      } catch {
-        this.loadingError = "Could not check launchers on this machine. Reopen this dialog to try again.";
-      }
-      cx2.notify();
-    });
+    const space = spaces().find((space2) => space2.active);
+    if (space && ready(space))
+      this.selectSpace(space, cx);
     cx.spawn(async (cx2) => {
       try {
         this.instances = await store.list();
@@ -289,12 +366,41 @@ class AstroAgent extends View {
     if (typeof id === "string")
       closeOverlay(id);
   }
+  selectSpace(space, cx) {
+    const focus = focused();
+    const reload = this.target?.machine !== space.machine || this.loadingError !== "";
+    this.spaceFolder = (focus?.space === space.id ? focus.cwd : null) ?? space.folder;
+    this.target = { space: space.id, machine: space.machine, cwd: this.spaceFolder };
+    this.actionError = "";
+    if (reload) {
+      this.launchers = undefined;
+      this.agent = undefined;
+      this.choices = defaults;
+      this.loadingError = "";
+      const machine = space.machine;
+      cx.spawn(async (cx2) => {
+        let launchers;
+        let error = "";
+        try {
+          launchers = await knownAgents({ on: machine });
+        } catch {
+          error = "Could not check launchers on this machine. Choose the workspace again to retry.";
+        }
+        if (this.target?.machine !== machine)
+          return;
+        this.launchers = launchers;
+        this.loadingError = error;
+        if (!this.closed)
+          cx2.notify();
+      });
+    }
+    cx.notify();
+  }
   select(agent, cx) {
     if (this.agent === agent)
       return;
     this.agent = agent;
     this.choices = defaults;
-    this.model.set_value("");
     this.skillName.set_value("");
     this.actionError = "";
     cx.notify();
@@ -362,7 +468,7 @@ class AstroAgent extends View {
     this.action(cx, async () => {
       if (!instance && this.skillName.value().trim())
         throw new Error("Add or clear the typed skill name before launching.");
-      const choices = instance?.choices ?? { ...this.choices, model: this.model.value().trim() };
+      const choices = instance?.choices ?? this.choices;
       const launch = instance ? { args: resumeLaunch(instance, agent, target), instance: null } : newLaunch(agent, target, choices, `aa-${randomUUID()}`);
       await this.checkFiles(agent, target, choices);
       if (this.closed)
@@ -377,17 +483,33 @@ class AstroAgent extends View {
       if (this.closed)
         return;
       if (!spaces().some((space) => space.id === target.space && space.machine === target.machine))
-        throw new Error("The original space closed. Reopen Astro Agent in another space.");
+        throw new Error("The chosen workspace closed. Choose another workspace.");
       run("tab.new", launch.args);
       this.dismiss();
     });
+  }
+  pickProject(cx) {
+    this.action(cx, async () => {
+      const folder = await pickFolder({ prompt: "Use folder" });
+      if (folder && !this.closed && this.target)
+        this.target = { ...this.target, cwd: folder };
+    });
+  }
+  placeView(t, target) {
+    const eligible = spaces().filter(ready);
+    const view = v_flex2().gap(12).child(field("Workspace", eligible.length ? h_flex2().flex_wrap().gap(5).children(eligible.map((space) => button(t, `space:${space.id}`, space.machine ? `${space.name} · ${space.machine}` : space.name, (cx) => this.selectSpace(space, cx), { disabled: this.busy, selected: target?.space === space.id }))) : note(t, "No workspace is ready. Open a Herdr space first.")));
+    if (!target)
+      return view;
+    return view.child(field("Project folder", this.mode === "resume" ? note(t, "A saved conversation reopens in its original folder.") : v_flex2().gap(5).child(note(t, target.cwd || "Home folder")).child(target.machine ? note(t, "Folders can be chosen only on this computer. Agents on another machine start in the workspace folder.") : h_flex2().flex_wrap().gap(5).child(button(t, "folder-pick", "Choose folder…", (cx) => this.pickProject(cx), { disabled: this.busy })).when(target.cwd !== this.spaceFolder, (el) => el.child(button(t, "folder-reset", "Use workspace folder", (cx) => {
+      this.target = { ...target, cwd: this.spaceFolder };
+      cx.notify();
+    }, { disabled: this.busy }))))));
   }
   newView(t, target) {
     const agent = this.agent;
     const view = v_flex2().gap(12).child(div2().font_semibold().child("Launcher")).child(this.loadingError ? note(t, this.loadingError) : !this.launchers ? note(t, "Checking launchers…") : this.launchers.length === 0 ? note(t, "Herdr has no configured agent launchers on this machine.") : h_flex2().flex_wrap().gap(5).children(this.launchers.map((agent2) => button(t, `agent:${agent2.key}`, agent2.installed ? agent2.name : `${agent2.name} · not installed`, (cx) => this.select(agent2, cx), { disabled: this.busy || !agent2.installed, selected: this.agent === agent2 }))));
     return agent ? view.child(form(t, capabilities(agent, target.machine), {
       options: this.choices,
-      model: this.model,
       skillName: this.skillName,
       busy: this.busy,
       update: (patch, cx) => this.updateChoices(patch, cx),
@@ -420,11 +542,11 @@ class AstroAgent extends View {
     const target = this.target;
     const agent = this.agent;
     const mode = this.mode;
-    return v_flex2().id("astro-agent").size_full().p(16).gap(10).bg(t.popover).text_color(t.foreground).text_size(13).track_focus(this.handle).role("dialog").accessibility_label("Astro Agent Oluştur").child(div2().font_semibold().text_size(17).child("Astro Agent Oluştur")).child(note(t, target ? `Folder: ${target.cwd || "Home folder"}${target.machine ? ` · ${target.machine}` : ""}` : "Open a Herdr space first.")).when(target, (el) => el.child(h_flex2().flex_wrap().gap(5).children(["new", "resume"].map((next) => button(t, `mode:${next}`, next === "new" ? "New agent" : "Saved conversations", (cx) => {
+    return v_flex2().id("astro-agent").size_full().p(16).gap(10).bg(t.popover).text_color(t.foreground).text_size(13).track_focus(this.handle).role("dialog").accessibility_label("Create Astro Agent").child(div2().font_semibold().text_size(17).child("Create Astro Agent")).when(target, (el) => el.child(h_flex2().flex_wrap().gap(5).children(["new", "resume"].map((next) => button(t, `mode:${next}`, next === "new" ? "New agent" : "Saved conversations", (cx) => {
       this.mode = next;
       this.actionError = "";
       cx.notify();
-    }, { disabled: this.busy, selected: mode === next }))))).child(v_flex2().id("astro-agent-fields").flex_1().min_h(0).overflow_y_scrollbar().pb(5).when(target, (el) => el.child(mode === "new" ? this.newView(t, target) : this.savedView(t, target)))).when(this.actionError, (el) => el.child(div2().text_color(t.blocked).child(this.actionError))).child(h_flex2().gap(8).justify_end().child(button(t, "cancel", "Close", () => this.dismiss())).when(mode === "new" && target, (el) => el.child(button(t, "launch", this.busy ? "Please wait…" : "Launch agent", (cx) => {
+    }, { disabled: this.busy, selected: mode === next }))))).child(v_flex2().id("astro-agent-fields").flex_1().min_h(0).overflow_y_scrollbar().pb(5).gap(12).child(this.placeView(t, target)).when(target, (el) => el.child(mode === "new" ? this.newView(t, target) : this.savedView(t, target)))).when(this.actionError, (el) => el.child(div2().text_color(t.blocked).child(this.actionError))).child(h_flex2().gap(8).justify_end().child(button(t, "cancel", "Close", () => this.dismiss())).when(mode === "new" && target, (el) => el.child(button(t, "launch", this.busy ? "Please wait…" : "Launch agent", (cx) => {
       if (agent)
         this.launch(agent, cx);
     }, { primary: true, disabled: !agent || this.busy }))));

@@ -19,7 +19,7 @@ export function note(t: Theme, text: string) {
   return div().text_size(12).text_color(t.muted).whitespace_normal().child(text);
 }
 
-function field(title: string, body: NativeElement) {
+export function field(title: string, body: NativeElement) {
   return v_flex().gap(5).child(div().font_semibold().child(title)).child(body);
 }
 
@@ -30,7 +30,6 @@ function input(t: Theme, state: InputState, label: string, disabled: boolean) {
 
 interface Fields {
   options: Choices;
-  model: InputState;
   skillName: InputState;
   busy: boolean;
   update: (patch: Partial<Choices>, cx: Context) => void;
@@ -45,8 +44,10 @@ export function form(t: Theme, profile: Capability, f: Fields) {
   const atLimit = options.skills.length >= skillLimit;
   return v_flex().gap(12)
     .child(field("Model", profile.model
-      ? v_flex().gap(4).child(input(t, f.model, "Model", busy)).child(note(t, `Leave empty for provider default (${profile.model.hint}).`))
-      : missing("No verified model flag for this launcher.")))
+      ? v_flex().gap(4).child(h_flex().flex_wrap().gap(5).children([{ value: "", label: "Provider default" }, ...profile.model.choices].map(({ value, label }) =>
+        button(t, `model:${value}`, label, cx => update({ model: value }, cx), { disabled: busy, selected: options.model === value }))))
+        .child(note(t, profile.model.note))
+      : missing(profile.modelReason ?? "No verified model flag for this launcher.")))
     .child(field("Effort", profile.effort
       ? v_flex().gap(4).child(h_flex().flex_wrap().gap(5).children(["", ...profile.effort.values].map(effort =>
         button(t, `effort:${effort}`, effort || "Default", cx => update({ effort }, cx), { disabled: busy, selected: options.effort === effort }))))

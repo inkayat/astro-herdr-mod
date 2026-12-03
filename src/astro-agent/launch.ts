@@ -32,7 +32,7 @@ export interface Instance {
 
 export interface Capability {
   reason?: string;
-  model?: { flag: string; hint: string };
+  model?: { flag: string; hint: string; extendedContext?: boolean };
   effort?: { flag: string; values: readonly string[] };
   skill?: { flag: string; kind: "plugin" | "file" | "name" };
   role?: string;
@@ -45,7 +45,7 @@ export interface Capability {
 type Profile = Capability & { stock: string[] };
 const profiles = new Map<string, Profile>(Object.entries({
   claude: {
-    stock: ["claude"], model: { flag: "--model", hint: "e.g. sonnet" },
+    stock: ["claude"], model: { flag: "--model", hint: "e.g. sonnet", extendedContext: true },
     effort: { flag: "--effort", values: ["low", "medium", "high", "xhigh", "max", "ultracode"] },
     skill: { flag: "--plugin-dir", kind: "plugin" }, role: "--append-system-prompt-file", resume: "claude",
     memory: "Claude manages CLAUDE.md and auto memory. Its settings control whether auto memory is on.",
@@ -104,7 +104,8 @@ function absolutePath(path: string) {
 
 export function validateChoices(profile: Capability, choices: Choices) {
   const { model, effort, skills, roleRef, memories } = choices;
-  if (model && (!profile.model || !/^[a-z0-9][a-z0-9._:/@+ -]{0,199}$/i.test(model))) {
+  const modelName = profile.model?.extendedContext ? model.replace(/\[1m\]$/, "") : model;
+  if (model && (!profile.model || model.length > 200 || !/^[a-z0-9][a-z0-9._:/@+ -]*$/i.test(modelName))) {
     throw new Error(profile.reason ?? "Choose a valid model name supported by this launcher.");
   }
   if (effort && !profile.effort?.values.includes(effort)) throw new Error(profile.reason ?? "This effort is not supported by this launcher.");

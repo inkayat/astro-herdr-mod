@@ -51,6 +51,17 @@ describe("stock launch plans", () => {
   });
 });
 
+test("only Claude accepts the extended-context model suffix", () => {
+  const claude = agent("claude");
+  const plan = newLaunch(claude, target, { ...defaults, model: "sonnet[1m]" }, id);
+  expect(plan.args.argv).toContain("sonnet[1m]");
+  expect(resumeLaunch(plan.instance, claude, target).argv).toContain("sonnet[1m]");
+  for (const model of ["[1m]", "-x[1m]", "sonnet[2m]", "sonnet[1m]x", "son[1m]net", `${"a".repeat(197)}[1m]`]) {
+    expect(() => newLaunch(claude, target, { ...defaults, model }, id)).toThrow(/model/i);
+  }
+  expect(() => newLaunch(agent("pi"), target, { ...defaults, model: "sonnet[1m]" }, id)).toThrow(/model/i);
+});
+
 test("saved Claude and Pi sessions resume by exact ID, never by latest or create-if-missing", () => {
   const claude = agent("claude");
   const pi = agent("pi");

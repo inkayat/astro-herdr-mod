@@ -111,7 +111,9 @@ export default class AstroAgent extends View {
     const kind = capabilities(agent, target.machine).skill?.kind;
     const paths = kind === "file" || kind === "plugin" ? choices.skills : [];
     for (const path of choices.roleRef ? [...paths, choices.roleRef] : paths) {
-      if (!await exists(path)) throw new Error("A selected skill or instructions file is missing or not accessible to Herdr.");
+      if (!await exists(path).catch(() => false)) {
+        throw new Error(`Cannot access ${path}. Choose an existing skill or instructions file inside your home folder.`);
+      }
     }
   }
 
@@ -120,13 +122,14 @@ export default class AstroAgent extends View {
     if (!target || !this.store) return;
     const store = this.store;
     this.action(cx, async () => {
+      if (!instance && this.skillName.value().trim()) throw new Error("Add or clear the typed skill name before launching.");
       const choices = instance?.choices ?? { ...this.choices, model: this.model.value().trim() };
       const launch = instance
         ? { args: resumeLaunch(instance, agent, target), instance: null }
         : newLaunch(agent, target, choices, `aa-${randomUUID()}`);
       await this.checkFiles(agent, target, choices);
       if (this.closed) return;
-      if (launch.instance) {
+      if (launch.instance?.resume) {
         try { await store.add(launch.instance); }
         catch { throw new Error("Could not save an Astro instance. No launch was sent; reopen the dialog and try again."); }
       }
@@ -192,10 +195,10 @@ export default class AstroAgent extends View {
         }, { disabled: this.busy, selected: mode === next })))))
       .child(v_flex().id("astro-agent-fields").flex_1().min_h(0).overflow_y_scrollbar().pb(5)
         .when(target, el => el.child(mode === "new" ? this.newView(t, target!) : this.savedView(t, target!))))
-      .when(this.actionError || (mode === "new" && this.storeError), el => el.child(div().text_color(t.blocked).child(this.actionError || this.storeError)))
+      .when(this.actionError, el => el.child(div().text_color(t.blocked).child(this.actionError)))
       .child(h_flex().gap(8).justify_end()
         .child(button(t, "cancel", "Close", () => this.dismiss()))
         .when(mode === "new" && target, el => el.child(button(t, "launch", this.busy ? "Please wait…" : "Launch agent",
-          cx => { if (agent) this.launch(agent, cx); }, { primary: true, disabled: !agent || this.busy || Boolean(this.storeError) }))));
+          cx => { if (agent) this.launch(agent, cx); }, { primary: true, disabled: !agent || this.busy }))));
   }
 }

@@ -45,6 +45,9 @@ For other launchers, the modal explains why Astro cannot offer a setting.
 Installed model support and effort limits remain the provider's decision.
 Use trusted skill and role files; a Claude plugin can load features other than
 skills. Astro does not pass inline instructions through terminal arguments.
+Keep skill files, plugin folders and instructions files inside your home folder:
+Herdr 0.1.18 does not let this mod read elsewhere, so Astro refuses to launch or
+resume with them.
 
 **Provider memory** is the provider's durable context or memory feature. It is
 not the conversation history. Leave provider settings intact or explicitly
@@ -59,9 +62,10 @@ job or a promise to restore after a clean Pi exit.
 ### Local instance data
 
 `$HERDR_APP_HOME/astro-agent/instances.json` (or the default app home) is the
-read boundary for local Astro instances. Its schema is `astro-agent-instances/1`;
-each entry has an `aa-` UUID, a Herdr provider key, machine, working folder,
-selected options and references, and an exact-resume kind where supported.
+read boundary for resumable local Astro instances: only stock Claude and Pi
+launches are recorded. Its schema is `astro-agent-instances/1`; each entry has an
+`aa-` UUID, a Herdr provider key, machine, working folder, selected options and
+references, and an exact-resume kind.
 It contains no raw launcher argv, instructions content, credentials, transcripts
 or live status. It records launch requests, **not** tab or terminal IDs:
 [Herdr's mod API](https://github.com/herdrdev/herdr-app/blob/v0.1.18/defaults/herdr.d.ts)

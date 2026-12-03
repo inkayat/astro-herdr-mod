@@ -14,7 +14,7 @@ import { Button, Input, h_flex, v_flex } from "gpui-base";
 var profiles = new Map(Object.entries({
   claude: {
     stock: ["claude"],
-    model: { flag: "--model", hint: "e.g. sonnet" },
+    model: { flag: "--model", hint: "e.g. sonnet", extendedContext: true },
     effort: { flag: "--effort", values: ["low", "medium", "high", "xhigh", "max", "ultracode"] },
     skill: { flag: "--plugin-dir", kind: "plugin" },
     role: "--append-system-prompt-file",
@@ -79,7 +79,8 @@ function absolutePath(path) {
 }
 function validateChoices(profile, choices) {
   const { model, effort, skills, roleRef, memories } = choices;
-  if (model && (!profile.model || !/^[a-z0-9][a-z0-9._:/@+ -]{0,199}$/i.test(model))) {
+  const modelName = profile.model?.extendedContext ? model.replace(/\[1m\]$/, "") : model;
+  if (model && (!profile.model || model.length > 200 || !/^[a-z0-9][a-z0-9._:/@+ -]*$/i.test(modelName))) {
     throw new Error(profile.reason ?? "Choose a valid model name supported by this launcher.");
   }
   if (effort && !profile.effort?.values.includes(effort))
@@ -333,8 +334,9 @@ class AstroAgent extends View {
     const kind = capabilities(agent, target.machine).skill?.kind;
     const paths = kind === "file" || kind === "plugin" ? choices.skills : [];
     for (const path of choices.roleRef ? [...paths, choices.roleRef] : paths) {
-      if (!await exists(path))
-        throw new Error("A selected skill or instructions file is missing or not accessible to Herdr.");
+      if (!await exists(path).catch(() => false)) {
+        throw new Error(`Cannot access ${path}. Choose an existing skill or instructions file inside your home folder.`);
+      }
     }
   }
   launch(agent, cx, instance) {
@@ -343,12 +345,14 @@ class AstroAgent extends View {
       return;
     const store = this.store;
     this.action(cx, async () => {
+      if (!instance && this.skillName.value().trim())
+        throw new Error("Add or clear the typed skill name before launching.");
       const choices = instance?.choices ?? { ...this.choices, model: this.model.value().trim() };
       const launch = instance ? { args: resumeLaunch(instance, agent, target), instance: null } : newLaunch(agent, target, choices, `aa-${randomUUID()}`);
       await this.checkFiles(agent, target, choices);
       if (this.closed)
         return;
-      if (launch.instance) {
+      if (launch.instance?.resume) {
         try {
           await store.add(launch.instance);
         } catch {
@@ -405,10 +409,10 @@ class AstroAgent extends View {
       this.mode = next;
       this.actionError = "";
       cx.notify();
-    }, { disabled: this.busy, selected: mode === next }))))).child(v_flex2().id("astro-agent-fields").flex_1().min_h(0).overflow_y_scrollbar().pb(5).when(target, (el) => el.child(mode === "new" ? this.newView(t, target) : this.savedView(t, target)))).when(this.actionError || mode === "new" && this.storeError, (el) => el.child(div2().text_color(t.blocked).child(this.actionError || this.storeError))).child(h_flex2().gap(8).justify_end().child(button(t, "cancel", "Close", () => this.dismiss())).when(mode === "new" && target, (el) => el.child(button(t, "launch", this.busy ? "Please wait…" : "Launch agent", (cx) => {
+    }, { disabled: this.busy, selected: mode === next }))))).child(v_flex2().id("astro-agent-fields").flex_1().min_h(0).overflow_y_scrollbar().pb(5).when(target, (el) => el.child(mode === "new" ? this.newView(t, target) : this.savedView(t, target)))).when(this.actionError, (el) => el.child(div2().text_color(t.blocked).child(this.actionError))).child(h_flex2().gap(8).justify_end().child(button(t, "cancel", "Close", () => this.dismiss())).when(mode === "new" && target, (el) => el.child(button(t, "launch", this.busy ? "Please wait…" : "Launch agent", (cx) => {
       if (agent)
         this.launch(agent, cx);
-    }, { primary: true, disabled: !agent || this.busy || Boolean(this.storeError) }))));
+    }, { primary: true, disabled: !agent || this.busy }))));
   }
 }
 export {

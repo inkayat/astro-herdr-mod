@@ -6,7 +6,7 @@ type Sent = { space: string; name: string; folder: string; argv: string[] };
 const clicks = new Map<string, Click>();
 const disabled = new Set<string>();
 let texts: string[] = [];
-let inputs: Record<string, { set_value(next: string): void }> = {};
+let inputs: Record<string, { value(): string; set_value(next: string): void }> = {};
 let sent: Sent[] = [];
 let checkedOn: (string | null)[] = [];
 let writes = 0;
@@ -16,7 +16,7 @@ let folderPath: string | null = null;
 let failing = "";
 let pending: Promise<unknown>[] = [];
 let machineLayouts: { name: string | null; layout: string }[] = [];
-let focus: { space: string; cwd: string | null } | null = null;
+let focus: { space: string; tab?: string; cwd: string | null } | null = null;
 let activeSpace = "sp1";
 let heldChecks: { resolve(value: unknown): void; reject(error: Error): void }[] | null = null;
 type Peer = { address: string; name: string | null; labels: Record<string, string> | null; state: string; status: string | null };
@@ -24,6 +24,10 @@ let hcCalls: string[][] = [];
 let hcResult = { code: 0, stdout: "", stderr: "" };
 let peers: Peer[] = [];
 let modProps: Record<string, string> | null = null;
+let paneList: { pane: string; tab: string; terminal: string | null }[] = [];
+let templateNames: string[] = [];
+let execTimeouts: (number | undefined)[] = [];
+let execFailure: Error | null = null;
 const peer = (address: string, name: string | null, status: string | null = "idle", state = "live", labels: Record<string, string> | null = { "astro-agent": "1" }) =>
   ({ address, name, labels, state, status });
 const launched = () => sent.map(args => args.argv);
@@ -68,7 +72,15 @@ mock.module("herdr", () => ({
   checking: () => false,
   closeOverlay() {},
   focused: () => focus,
-  hc: (args: string[]) => { hcCalls.push(args); return Promise.resolve(hcResult); },
+  exec: (command: string, args: string[], options?: { timeout?: number }) => {
+    if (command !== "hc") throw new Error(`unexpected exec ${command}`);
+    hcCalls.push(args);
+    execTimeouts.push(options?.timeout);
+    if (args[0] === "templates") {
+      return Promise.resolve({ code: 0, stdout: JSON.stringify({ templates: templateNames.map(name => ({ name, description: "", command: "pi" })) }), stderr: "" });
+    }
+    return execFailure ? Promise.reject(execFailure) : Promise.resolve(hcResult);
+  },
   home: () => "/Users/me",
   knownAgents: ({ on }: { on: string | null }) => {
     checkedOn.push(on);
@@ -81,6 +93,7 @@ mock.module("herdr", () => ({
   pickFiles: async () => [rolePath],
   pickFolder: async () => folderPath,
   props: () => modProps,
+  panes: () => paneList,
   readTextFile: (_: string) => {
     if (failing === "read") throw new Error("denied /private/secret");
     return Promise.resolve(stored);
@@ -124,6 +137,7 @@ async function open() {
 beforeEach(() => {
   inputs = {}; sent = []; checkedOn = []; writes = 0; stored = null; rolePath = ""; folderPath = null; failing = ""; pending = [];
   hcCalls = []; hcResult = { code: 0, stdout: "", stderr: "" }; peers = []; modProps = null;
+  paneList = []; templateNames = []; execTimeouts = []; execFailure = null;
   focus = null; activeSpace = "sp1"; heldChecks = null;
   machineLayouts = [{ name: null, layout: "ready" }, { name: "box", layout: "ready" }, { name: "down", layout: "unavailable" }];
 });
@@ -346,7 +360,7 @@ test("a named agent starts through herdr-core under its name, in the chosen spac
   inputs["e.g. reviewer"].set_value(" reviewer ");
   await click("launch");
   const [{ id }] = JSON.parse(stored!).instances;
-  expect(hcCalls).toEqual([["run", "--bg", "--json", "--no-parent", "--name", "reviewer", "--cwd", "/project",
+  expect(hcCalls).toEqual([["templates", "--json"], ["run", "--bg", "--json", "--no-parent", "--name", "reviewer", "--cwd", "/project",
     "--label", "herdr.space=sp1", "--label", "astro-agent=1", "--", "claude", "--session-id", id.slice(3)]]);
   expect(sent).toEqual([]);
 });
@@ -357,7 +371,7 @@ test("a named agent in a workspace without a folder starts in the home folder", 
   await click("agent:gemini");
   inputs["e.g. reviewer"].set_value("helper");
   await click("launch");
-  expect(hcCalls[0].slice(6, 8)).toEqual(["--cwd", "/Users/me"]);
+  expect(hcCalls.find(args => args[0] === "run")!.slice(6, 8)).toEqual(["--cwd", "/Users/me"]);
 });
 
 test("a name herdr-core would refuse is rejected before anything is saved or started", async () => {
@@ -410,7 +424,7 @@ test("the message view offers only live, named Astro agents on this computer", a
   expect([...clicks.keys()].filter(id => id.startsWith("to:"))).toEqual(["to:t1", "to:t6"]);
 });
 
-test("a message goes as data only to the chosen agent's address", async () => {
+test("a message goes as data only to the chosen agent's address, and only while herdr-core can recheck its status", async () => {
   peers = [peer("t1", "alice"), peer("t6", "carol", "done")];
   const click = await open();
   await click("mode:message");
@@ -421,14 +435,12 @@ test("a message goes as data only to the chosen agent's address", async () => {
   await click("to:t6");
   inputs["Message text"].set_value("next");
   await click("send");
-  expect(hcCalls).toEqual([
-    ["send", "--json", "--if", "idle", "--", "t1", "-review src/x.rs; $(rm -rf ~)"],
-    ["send", "--json", "--", "t6", "next"],
-  ]);
+  expect(texts.join("\n")).toMatch(/carol is done/);
+  expect(hcCalls).toEqual([["send", "--json", "--if", "idle", "--", "t1", "-review src/x.rs; $(rm -rf ~)"]]);
 });
 
 test("a recipient that is gone, renamed, blocked or not reporting is refused and nothing is sent", async () => {
-  for (const now of [[], [peer("t9", "alice")], [peer("t1", "alice", "blocked")], [peer("t1", "alice", null)]]) {
+  for (const now of [[], [peer("t9", "alice")], [peer("t1", "alice", "blocked")], [peer("t1", "alice", null)], [peer("t1", "alice", "done")]]) {
     peers = [peer("t1", "alice")];
     const click = await open();
     await click("mode:message");
@@ -470,4 +482,53 @@ test("docked beside a chat, the composer opens ready and leaves that chat's inpu
   await click("send");
   expect(hcCalls).toEqual([["send", "--json", "--if", "idle", "--", "t6", "please review"]]);
   expect(sent).toEqual([]);
+});
+
+test("docked beside a chat, the composer never offers or sends to an agent in that chat's tab", async () => {
+  modProps = { mode: "message" };
+  focus = { space: "sp1", tab: "tb1", cwd: null };
+  paneList = [{ pane: "p1", tab: "tb1", terminal: "t1" }, { pane: "p2", tab: "tb1", terminal: null }, { pane: "p6", tab: "tb2", terminal: "t6" }];
+  peers = [peer("t1", "alice"), peer("t6", "bob")];
+  const click = await open();
+  expect([...clicks.keys()].filter(id => id.startsWith("to:"))).toEqual(["to:t6"]);
+  await click("to:t6");
+  inputs["Message text"].set_value("hi");
+  paneList = [{ pane: "p1", tab: "tb1", terminal: "t1" }, { pane: "p6", tab: "tb1", terminal: "t6" }];
+  await click("send");
+  expect(texts.join("\n")).toMatch(/bob.*this chat/);
+  expect(hcCalls).toEqual([]);
+});
+
+test("a send outlasts herdr-core's default 60 s draft hold, and an unanswered send keeps the message", async () => {
+  peers = [peer("t1", "alice")];
+  const click = await open();
+  await click("mode:message");
+  await click("to:t1");
+  inputs["Message text"].set_value("hello");
+  execFailure = new Error("hc took longer than 120 s and was stopped");
+  await click("send");
+  expect(execTimeouts[0]).toBeGreaterThan(60_000);
+  expect(texts.join("\n")).toMatch(/hc took longer.*Check alice/);
+  expect(texts).not.toContain("Sent to alice.");
+  expect(inputs["Message text"].value()).toBe("hello");
+});
+
+test("a launcher that shares a herdr-core template's name cannot be named; unnamed launches are unchanged", async () => {
+  templateNames = ["claude", "reviewer"];
+  const named = await open();
+  await named("agent:claude");
+  inputs["e.g. reviewer"].set_value("lead");
+  await named("launch");
+  expect(texts.join("\n")).toMatch(/template.*claude/);
+  expect(hcCalls).toEqual([["templates", "--json"]]);
+  expect(writes).toBe(0);
+  const unnamed = await open();
+  await unnamed("agent:claude");
+  await unnamed("launch");
+  expect(launched()).toEqual([["claude", "--session-id", expect.stringMatching(/^[0-9a-f-]{36}$/)]]);
+  const other = await open();
+  await other("agent:gemini");
+  inputs["e.g. reviewer"].set_value("helper");
+  await other("launch");
+  expect(hcCalls.at(-1)!.slice(-2)).toEqual(["--", "gemini"]);
 });

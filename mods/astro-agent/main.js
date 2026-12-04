@@ -4,7 +4,7 @@ import { randomUUID } from "crypto";
 import { exists } from "fs/promises";
 import { View, div as div2 } from "gpui-kit";
 import { InputState, h_flex as h_flex2, v_flex as v_flex2 } from "gpui-base";
-import { appHome, checking, closeOverlay, focused, hc, home, knownAgents, machines, pickFiles, pickFolder, props, readTextFile, run, spaces, terminals, theme, writeTextFile } from "herdr";
+import { appHome, checking, closeOverlay, exec, focused, home, knownAgents, machines, panes, pickFiles, pickFolder, props, readTextFile, run, spaces, terminals, theme, writeTextFile } from "herdr";
 
 // src/astro-agent/form.ts
 import { div } from "gpui-kit";
@@ -351,6 +351,7 @@ function registry(appHome, read, write) {
 var defaults = { model: "", effort: "", skills: [], roleRef: "", memories: false };
 var ready = (space) => machines().some((machine) => machine.name === space.machine && machine.layout === "ready");
 var astroAgents = () => terminals().filter((terminal) => terminal.state === "live" && typeof terminal.name === "string" && terminal.labels?.["astro-agent"] && !String(terminal.address).includes("/"));
+var sendLimit = 120000;
 function hcError({ code, stderr }) {
   try {
     const message = JSON.parse(stderr)?.error?.message;
@@ -379,6 +380,7 @@ class AstroAgent extends View {
   busy = false;
   closed = false;
   docked = false;
+  sourceTab = null;
   loadingError = "";
   storeError = "";
   actionError = "";
@@ -391,8 +393,10 @@ class AstroAgent extends View {
     this.messageText = InputState.new({ placeholder: "Message text" });
     this.messageText.on("submit", (_, cx) => this.send(cx));
     this.docked = props()?.mode === "message";
-    if (this.docked)
+    if (this.docked) {
       this.mode = "message";
+      this.sourceTab = focused()?.tab ?? null;
+    }
     if (checking())
       return;
     const store = this.store = registry(appHome(), readTextFile, writeTextFile);
@@ -530,6 +534,19 @@ class AstroAgent extends View {
       const choices = instance?.choices ?? this.choices;
       const launch = instance ? { args: resumeLaunch(instance, agent, target), instance: null } : newLaunch(agent, target, choices, `aa-${randomUUID()}`);
       const named = name ? namedRun({ ...launch.args, folder: launch.args.folder || home() }, name) : null;
+      if (named) {
+        const listed = await exec("hc", ["templates", "--json"]);
+        let templates;
+        try {
+          templates = JSON.parse(listed.stdout)?.templates;
+        } catch {}
+        if (listed.code !== 0 || !Array.isArray(templates))
+          throw new Error(`Herdr could not list herdr-core templates: ${hcError(listed)}`);
+        const program = launch.args.argv[0];
+        if (templates.some((template) => template?.name === program)) {
+          throw new Error(`A herdr-core template is named ${program}, so herdr-core would start that template instead. Launch it unnamed, or rename the template.`);
+        }
+      }
       await this.checkFiles(agent, target, choices);
       if (this.closed)
         return;
@@ -545,7 +562,7 @@ class AstroAgent extends View {
       if (!spaces().some((space) => space.id === target.space && space.machine === target.machine))
         throw new Error("The chosen workspace closed. Choose another workspace.");
       if (named) {
-        const result = await hc(named);
+        const result = await exec("hc", named);
         if (result.code !== 0)
           throw new Error(`Herdr could not start ${name}: ${hcError(result)}`);
       } else {
@@ -566,19 +583,29 @@ class AstroAgent extends View {
       const peer = astroAgents().find((agent) => agent.address === to.address && agent.name === to.name);
       if (!peer)
         throw new Error(`${to.name} is no longer running. Choose a live agent.`);
+      if (this.inSourceTab(peer.address))
+        throw new Error(`${to.name} is in this chat's tab. Message it in its own conversation.`);
       const status = peer.status;
-      if (status !== "idle" && status !== "working" && status !== "done") {
-        throw new Error(`${to.name} is ${status ?? "not reporting a status"}. Astro sends only to an idle, working or done agent.`);
+      if (status !== "idle" && status !== "working") {
+        throw new Error(`${to.name} is ${status ?? "not reporting a status"}. Astro sends only to an idle or working agent, which herdr-core rechecks as it types.`);
       }
-      const result = await hc(["send", "--json", ...status === "done" ? [] : ["--if", status], "--", peer.address, text]);
+      let result;
+      try {
+        result = await exec("hc", ["send", "--json", "--if", status, "--", peer.address, text], { timeout: sendLimit });
+      } catch (error) {
+        throw new Error(`${error.message}. Check ${to.name}'s conversation before sending again.`);
+      }
       if (result.code !== 0)
         throw new Error(`Not sent to ${to.name}: ${hcError(result)}`);
       this.messageText.set_value("");
       this.sentNote = `Sent to ${to.name}.`;
     });
   }
+  inSourceTab(address) {
+    return this.sourceTab !== null && panes().some((pane) => pane.tab === this.sourceTab && pane.terminal === address);
+  }
   messageView(t) {
-    const agents = astroAgents();
+    const agents = astroAgents().filter((agent) => !this.inSourceTab(agent.address));
     return v_flex2().gap(12).child(field("To", agents.length ? h_flex2().flex_wrap().gap(5).children(agents.map((agent) => button(t, `to:${agent.address}`, `${agent.name} · ${agent.status ?? "no status"}`, (cx) => {
       this.recipient = { address: agent.address, name: agent.name };
       this.sentNote = "";

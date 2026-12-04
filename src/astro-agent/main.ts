@@ -15,6 +15,7 @@ const astroAgents = () => terminals().filter(terminal => terminal.state === "liv
   && validId(String(terminal.labels?.["astro-agent"] ?? "")) && !String(terminal.address).includes("/"));
 // The inbox command waits while herdr-core holds its notice for a person's draft, up to 60 s after their last key by default.
 const sendLimit = 120_000;
+const messageId = /^\d{10,}-\d+-[0-9a-f]{8}$/;
 function hcFailure({ code, stderr }: { code: number; stderr: string }) {
   try {
     const error = JSON.parse(stderr)?.error;
@@ -241,7 +242,7 @@ export default class AstroAgent extends View {
     return inbox;
   }
 
-  /** The message goes to the agent's own inbox; Astro's inbox command types at most a fixed notice into its conversation. */
+  /** The message goes to the agent's own inbox through a private draft file; Astro's inbox command types at most a fixed notice. */
   private send(cx: Context) {
     const to = this.recipient;
     if (!to) return;
@@ -253,17 +254,38 @@ export default class AstroAgent extends View {
         throw new Error(`${to.name} is no longer running. Choose a live agent.`);
       }
       const inbox = await this.writeInbox();
+      const why = (result: { code: number; stderr: string }) => hcFailure(result).message.replace(/^astro-msg: /, "").replace(/\.$/, "");
+      // The message is written only to a private file; process arguments carry that file's path, never the text.
+      let draft: string;
+      try {
+        const answer = await exec("hc", ["exec", "--", "sh", inbox.script, "draft"]);
+        if (answer.code !== 0) throw new Error(why(answer));
+        draft = answer.stdout.trim();
+        const name = draft.slice(inbox.drafts.length + 1);
+        if (draft !== `${inbox.drafts}/${name}` || !messageId.test(name)) throw new Error("the inbox command gave no private draft");
+        await writeTextFile(draft, text, null);
+      } catch (error) {
+        throw new Error(`Not queued for ${to.name}: ${(error as Error).message}`);
+      }
+      const unconfirmed = (reason: string) => new Error(`Delivery to ${to.name} not confirmed: ${reason}. Check ${to.name}'s inbox before sending again.`);
       let result: { code: number; stdout: string; stderr: string };
       try {
-        result = await exec("hc", ["exec", "--timeout", "115", "--", "sh", inbox.script, "send", "--id", to.id, "--body", text, "--", to.name], { timeout: sendLimit });
+        result = await exec("hc", ["exec", "--timeout", "115", "--", "sh", inbox.script, "send", "--id", to.id, "--draft", draft, "--", to.name], { timeout: sendLimit });
       } catch (error) {
-        throw new Error(`${(error as Error).message}. Check ${to.name}'s inbox before sending again.`);
+        throw unconfirmed((error as Error).message);
       }
-      const reason = result.stderr.trim().replace(/^astro-msg: /, "").replace(/^queued; /, "");
-      if (!/^queued \S+ for /m.test(result.stdout)) throw new Error(`Not queued for ${to.name}: ${reason || `the inbox command exited with code ${result.code}`}`);
+      // Only the inbox command's own receipt lines decide: `queued` is in the inbox, `refused` never got there, anything else is unknown.
+      const lines = result.stdout.split("\n");
+      const queued = lines.some(line => line.startsWith("queued ") && line.endsWith(` for ${to.name}`) && messageId.test(line.slice(7, -to.name.length - 5)));
+      if (!queued) {
+        const refused = result.code === 2 ? lines.find(line => line.startsWith("refused: ")) : undefined;
+        if (refused) throw new Error(`Not queued for ${to.name}: ${refused.slice(9)}`);
+        throw unconfirmed(why(result));
+      }
       this.messageText.set_value("");
-      this.sentNote = result.code === 0 ? `Queued for ${to.name} and notified.`
-        : `Queued for ${to.name}; ${reason || "not notified"}. It stays in ${to.name}'s inbox.`;
+      const notice = lines.find(line => line === `notified ${to.name}` || line.startsWith("not notified: ") || line.startsWith("notice unconfirmed: "));
+      this.sentNote = notice === `notified ${to.name}` ? `Queued for ${to.name} and notified.`
+        : `Queued for ${to.name}; ${notice ?? "notice unconfirmed"}. It stays in ${to.name}'s inbox.`;
     });
   }
 

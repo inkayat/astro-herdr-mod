@@ -1,93 +1,135 @@
 #!/bin/sh
-# Astro Agent inbox. Written by the Astro Agent mod, which replaces edits.
-#   send [--id <agent id>] [--body <text>] [--] <agent name>   queue a message (stdin unless --body)
-#   inbox | read <message id> | ack <message id>                your own messages, in your agent's terminal
+# Astro Agent inbox. Written by the Astro Agent mod, which replaces edits. Needs sh, jq and hc.
+#   draft                                                        print a new private file path to write a message into
+#   send [--id <agent id>] --draft <path> [--] <agent name>      queue that message for a named Astro Agent
+#   inbox | read <message id> | ack <message id>                 your own messages, in your agent's terminal
 # Messages are files in ./inbox/<agent id>/queued, moved to ./inbox/<agent id>/acked when acknowledged.
+# send prints `refused: <why>` (exit 2) when nothing was queued, else `queued <id> for <name>` and then
+# `notified <name>` (exit 0), `not notified: <why>` (exit 10) or `notice unconfirmed: <why>` (exit 11).
 set -u
 umask 077
-here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P) || exit 1
+here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd) || exit 1
 root="$here/inbox"
+drafts="$here/drafts"
 notice='Astro inbox: you have a new message. Use your astro-inbox skill to read and acknowledge it.'
+hex='[0-9a-f]'
 
-fail() { printf 'astro-msg: %s\n' "$*" >&2; exit "${status:-1}"; }
-matches() { printf '%s\n' "$1" | grep -Eq "$2"; }
-is_id() { matches "$1" '^aa-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'; }
-is_msg() { matches "$1" '^[0-9]{10,}-[0-9]+-[0-9a-f]{8}$'; }
-is_name() { matches "$1" '^[a-z0-9][a-z0-9._-]{0,31}$'; }
-# One field of `hc get --json`. Empty when the shape is not what herdr-core 0.1.23 prints, so callers fail closed.
-pick() { printf '%s\n' "$1" | sed -n "s/$2/\1/p" | head -n 1; }
-agent_id() { pick "$1" '.*[{,]"astro-agent":"\(aa-[0-9a-f-]*\)".*'; }
-live() { matches "$1" '[{,]"state":"live"[,}]'; }
+fail() { printf 'astro-msg: %s\n' "$*" >&2; exit 1; }
+refuse() { printf 'refused: %s\n' "$*"; exit 2; }
+# Whole-token checks: case patterns match the entire argument, and none of these classes admit a line break.
+digits() { case $1 in '' | *[!0-9]*) return 1 ;; esac; }
+is_id() { case $1 in aa-$hex$hex$hex$hex$hex$hex$hex$hex-$hex$hex$hex$hex-$hex$hex$hex$hex-$hex$hex$hex$hex-$hex$hex$hex$hex$hex$hex$hex$hex$hex$hex$hex$hex) ;; *) return 1 ;; esac; }
+is_msg() {
+  case $1 in *-*-$hex$hex$hex$hex$hex$hex$hex$hex) ;; *) return 1 ;; esac
+  rest=${1#*-}
+  digits "${1%%-*}" && [ ${#1} -ge 21 ] && digits "${rest%-*}"
+}
+# herdr-core's name rule (0.1.23); like Astro, also refuse t+digit names, which look like terminal addresses.
+is_name() {
+  case $1 in '' | *[!a-z0-9._-]* | [!a-z0-9]* | t[0-9]*) return 1 ;; esac
+  [ ${#1} -le 32 ]
+}
+is_local() { case $1 in t[0-9]*) case $1 in *[!0-9a-z]*) return 1 ;; esac ;; *) return 1 ;; esac; }
+
+# One terminal from `hc get --json`, read with jq: state, address, name, Astro id, status app and status word.
+# A value that is not a string, or that holds a control character, reads as empty and so fails every check.
+look() {
+  json=$(hc get --json -- "$1" 2>/dev/null) || return 1
+  fields=$(printf '%s' "$json" | jq -r '[.state, .address, .name, .labels["astro-agent"], .status.app, .status.state]
+    | map(if type == "string" and (explode | all(. > 31 and . != 127)) then . else "" end) | join("\u001f")' 2>/dev/null) || return 1
+  sep=$(printf '\037')
+  IFS=$sep read -r t_state t_address t_name t_id t_app t_status <<EOF
+$fields
+EOF
+}
 
 mybox() {
-  [ -n "${HC_TERMINAL_ID:-}" ] || fail "run this in your Astro Agent's terminal"
-  me=$(hc get --json -- "$HC_TERMINAL_ID" 2>/dev/null) || fail "cannot look up this terminal"
-  id=$(agent_id "$me")
-  is_id "$id" || fail "this terminal is not a named Astro Agent"
-  printf '%s/%s' "$root" "$id"
+  command -v jq >/dev/null 2>&1 || fail "jq is not installed"
+  is_local "${HC_TERMINAL_ID:-}" || fail "run this in your Astro Agent's terminal"
+  look "$HC_TERMINAL_ID" || fail "cannot look up this terminal"
+  is_id "$t_id" || fail "this terminal is not a named Astro Agent"
+  printf '%s/%s' "$root" "$t_id"
 }
 
+# A fixed, content-free notice, only to the same live agent and only when it reports as a Claude Code receiver.
 notify() { # <address> <agent id> <name>
-  status=10 address=$1 id=$2 name=$3
-  json=$(hc get --json -- "$address" 2>/dev/null) || fail "queued; not notified: $name stopped"
-  { live "$json" && [ "$(agent_id "$json")" = "$id" ]; } || fail "queued; not notified: $name is no longer the same agent"
-  [ "$(pick "$json" '.*"status":{[^}]*"app":"\([a-z0-9._-]*\)".*')" = claude-code ] || fail "queued; not notified: $name does not report as Claude Code"
-  state=$(pick "$json" '.*"status":{[^}]*"state":"\([a-z]*\)".*')
-  case $state in
-    idle|working) out=$(hc send --json --if "$state" -- "$address" "$notice" 2>&1) ;;
+  address=$1 id=$2 name=$3
+  look "$address" || { printf 'not notified: %s stopped\n' "$name"; exit 10; }
+  if [ "$t_state" != live ] || [ "$t_id" != "$id" ]; then printf 'not notified: %s is no longer the same agent\n' "$name"; exit 10; fi
+  [ -n "$t_status" ] || { printf 'not notified: %s is not reporting a status\n' "$name"; exit 10; }
+  [ "$t_app" = claude-code ] || { printf 'not notified: %s does not report as Claude Code\n' "$name"; exit 10; }
+  case $t_status in
+    idle | working) set -- --if "$t_status" ;;
     # --if takes only idle or working; the notice holds no message text, and herdr-core still refuses a blocked agent.
-    done) out=$(hc send --json -- "$address" "$notice" 2>&1) ;;
-    *) fail "queued; not notified: $name is ${state:-not reporting a status}" ;;
-  esac || fail "queued; not notified: $out"
-  printf 'notified %s\n' "$name"
+    done) set -- ;;
+    *) printf 'not notified: %s is %s\n' "$name" "$t_status"; exit 10 ;;
+  esac
+  if out=$(hc send --json "$@" -- "$address" "$notice" 2>&1); then printf 'notified %s\n' "$name"; exit 0; fi
+  # herdr-core reports these before it types anything; anything else may come after the notice went in.
+  kind=$(printf '%s' "$out" | jq -r '.error.kind // empty' 2>/dev/null)
+  why=$(printf '%s' "$out" | jq -r '.error.message // empty' 2>/dev/null)
+  case $kind in
+    blocked | status_mismatch | not_found | finished) printf 'not notified: %s\n' "$why"; exit 10 ;;
+  esac
+  printf 'notice unconfirmed: %s\n' "$(printf '%s' "${why:-$out}" | tr '\n' ' ' | sed 's/ *$//')"
+  exit 11
 }
+
 send() {
-  expect='' body='' given=''
+  expect='' draft=''
   while [ $# -gt 0 ]; do
     case $1 in
-      --id) [ $# -ge 2 ] || fail "--id needs a value"; expect=$2; shift 2 ;;
-      --body) [ $# -ge 2 ] || fail "--body needs a value"; body=$2; given=1; shift 2 ;;
+      --id) [ $# -ge 2 ] || refuse "--id needs a value"; expect=$2; shift 2 ;;
+      --draft) [ $# -ge 2 ] || refuse "--draft needs a value"; draft=$2; shift 2 ;;
       --) shift; break ;;
-      -*) fail "unknown option $1" ;;
+      -*) refuse "unknown option $1" ;;
       *) break ;;
     esac
   done
-  [ $# -eq 1 ] || fail "usage: astro-msg send <agent name>, with the message on stdin"
+  # Only a file `draft` handed out: its directory and name are Astro's own, so no other file is read. It is removed on every outcome.
+  name=${draft##*/}
+  { is_msg "$name" && [ "$draft" = "$drafts/$name" ] && [ -f "$draft" ] && [ ! -h "$draft" ]; } || refuse "write the message into a file from astro-msg draft"
+  trap 'rm -f "$draft"' EXIT
+  [ $# -eq 1 ] || refuse "usage: astro-msg send [--id <agent id>] --draft <path> <agent name>"
   to=$1
-  is_name "$to" || fail "not an agent name: $to"
-  [ -n "$given" ] || body=$(cat)
-  [ -n "$(printf '%s' "$body" | tr -d '[:space:]')" ] || fail "the message is empty"
-  json=$(hc get --json -- "$to" 2>/dev/null) || fail "no running agent is named $to"
-  live "$json" || fail "$to is not running"
-  id=$(agent_id "$json")
-  is_id "$id" || fail "$to is not a named Astro Agent"
-  [ -z "$expect" ] || [ "$id" = "$expect" ] || fail "the name $to now belongs to a different agent; choose it again"
-  address=$(pick "$json" '^{"address":"\([^"]*\)".*')
-  [ -n "$address" ] || fail "cannot read the address of $to"
+  is_name "$to" || refuse "not an agent name: $to"
+  [ -z "$expect" ] || is_id "$expect" || refuse "not an Astro agent id"
+  [ -n "$(tr -d '[:space:]' < "$draft")" ] || refuse "the message is empty"
+  command -v jq >/dev/null 2>&1 || refuse "jq is not installed"
+  look "$to" || refuse "no running agent is named $to"
+  [ "$t_state" = live ] || refuse "$to is not running"
+  { [ "$t_name" = "$to" ] && is_local "$t_address"; } || refuse "$to is not running here"
+  is_id "$t_id" || refuse "$to is not a named Astro Agent"
+  [ -z "$expect" ] || [ "$t_id" = "$expect" ] || refuse "the name $to now belongs to a different agent; choose it again"
+  id=$t_id address=$t_address
   # The sender is who ran this: a person (no terminal), else the agent in this terminal. It is not authenticated.
   from=person
   if [ -n "${HC_TERMINAL_ID:-}" ]; then
     from=terminal
-    sender=$(hc get --json -- "$HC_TERMINAL_ID" 2>/dev/null) || sender=''
-    sid=$(agent_id "$sender")
-    sname=$(pick "$sender" '.*"labels":{[^}]*},"name":"\([a-z0-9._-]*\)".*')
-    if is_id "$sid" && [ -n "$sname" ]; then from="$sname $sid"; fi
+    if is_local "$HC_TERMINAL_ID" && look "$HC_TERMINAL_ID" && is_id "$t_id" && is_name "$t_name"; then from="$t_name $t_id"; fi
   fi
   box="$root/$id"
-  mkdir -p "$box/tmp" "$box/queued" "$box/acked" || fail "cannot create the inbox of $to"
+  mkdir -p "$box/tmp" "$box/queued" "$box/acked" || refuse "cannot create the inbox of $to"
   msg="$(date +%s)-$$-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
-  is_msg "$msg" || fail "cannot make a message id"
+  is_msg "$msg" || refuse "cannot make a message id"
   { printf 'id: %s\nfrom: %s\nto: %s %s\nat: %s\n\n' "$msg" "$from" "$to" "$id" "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-    printf '%s\n' "$body"; } > "$box/tmp/$msg" || fail "cannot write the message"
+    cat "$draft"; } > "$box/tmp/$msg" || refuse "cannot write the message"
   # One rename on the same file system: the message appears in queued whole or not at all.
-  mv "$box/tmp/$msg" "$box/queued/$msg" || fail "cannot queue the message"
+  mv "$box/tmp/$msg" "$box/queued/$msg" || refuse "cannot queue the message"
   printf 'queued %s for %s\n' "$msg" "$to"
   notify "$address" "$id" "$to"
 }
 
-[ $# -ge 1 ] || fail "usage: astro-msg send|inbox|read|ack"
+[ $# -ge 1 ] || fail "usage: astro-msg draft|send|inbox|read|ack"
 command=$1; shift
 case $command in
+  draft)
+    mkdir -p "$drafts" && chmod 700 "$drafts" || fail "cannot create $drafts"
+    # A draft that was never sent is removed a day later.
+    find "$drafts" -type f -mmin +1440 -exec rm -f {} + 2>/dev/null
+    msg="$(date +%s)-$$-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
+    is_msg "$msg" || fail "cannot make a draft name"
+    printf '%s/%s\n' "$drafts" "$msg" ;;
   send) send "$@" ;;
   inbox)
     box=$(mybox) || exit 1

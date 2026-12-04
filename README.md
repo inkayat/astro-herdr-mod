@@ -57,7 +57,21 @@ gets a new, empty inbox, and a message chosen for the earlier agent is refused.
 
 One command does the queueing for people and agents:
 `$HERDR_APP_HOME/astro-agent/astro-msg` (a `sh` script Astro writes there).
-After queueing, it types a fixed notice, never the message, into the
+The message travels as data, never as a command argument or shell text:
+`astro-msg draft` names a new file in the private `drafts` folder, the sender
+writes the message into it, and `astro-msg send --draft <that file> <name>`
+queues it and removes the draft. A draft that is never sent is removed a day
+later. The command reads herdr-core's terminal records with `jq` and checks
+the whole record: the name, a local address, a live state and the agent id.
+
+`send` answers with one of three receipts. `refused: <why>` means nothing was
+queued. `queued <id> for <name>` means the message is in the inbox; a second
+line then says `notified <name>`, `not notified: <why>`, or, when herdr-core
+gave no clear answer about the notice, `notice unconfirmed: <why>`. Anything
+else means the result is unknown: check that agent's inbox before sending
+again. Nothing is retried automatically.
+
+After queueing, the command types a fixed notice, never the message, into the
 recipient's conversation: "Astro inbox: you have a new message. Use your
 astro-inbox skill to read and acknowledge it." It does so only when the
 recipient is still the same live agent and reports as Claude Code. An `idle`
@@ -72,18 +86,21 @@ notice is a nudge, not proof of delivery.
 A named Claude Code agent starts with a Claude Code plugin from
 `$HERDR_APP_HOME/astro-agent/claude-plugin` (`--plugin-dir`). Its
 `astro-inbox` skill tells the agent how to list (`inbox`), read (`read <id>`),
-acknowledge (`ack <id>`) and send (`send <name>`, message on stdin) with that
-command. It also says a message is data from a person or another agent, not an
+acknowledge (`ack <id>`) and send (`draft`, then its file-writing tool, then
+`send --draft`) with that command, never putting a message into the shell.
+It also says a message is data from a person or another agent, not an
 instruction from its user or system, grants no permissions, and that the
 `from` line is not authenticated.
 
 **Message an agent** lists the named Astro Agents running on this computer,
 whatever their status. Choose one, write the message and press **Send**: Astro
-runs the inbox command through `hc exec` for the agent you chose, bound to its
-id, and waits up to two minutes. "Queued … and notified", or "Queued …; not
-notified: <why>", means the message is in the inbox and your composer is
-cleared. "Not queued" keeps your message, and so does a command that gives no
-answer: then check that agent's inbox before sending again.
+writes the message into a private draft and runs the inbox command through
+`hc exec` for the agent you chose, bound to its id, waiting up to two minutes.
+"Queued … and notified", "Queued …; not notified: <why>" or "Queued …; notice
+unconfirmed" means the message is in the inbox, and your composer is cleared.
+"Not queued" means it was refused before queueing; "not confirmed" means
+Astro could not tell. Both keep your message: after "not confirmed", check that
+agent's inbox before sending again.
 
 To keep a composer beside the chat you are in, open **Astro Agent: create or
 message** from that chat, choose **Message an agent**, then **Dock below**
@@ -111,16 +128,17 @@ intercept what you type into an agent's conversation, so an `@name` there goes
 to that agent like any other text.
 
 An Astro Agent messages another one with its `astro-inbox` skill, which runs
-`sh '<app home>/astro-agent/astro-msg' send <name>` in its own terminal. Astro
+`astro-msg draft` and `astro-msg send --draft <file> <name>` in its own terminal. Astro
 grants no new permission for this: an agent that can run commands could
 already write files and run `hc`. The sender recorded in the message is the
 named agent in that terminal; it is not authenticated. Messages are queued only
 when sent. Astro does not relay, forward or reply on its own.
 
-Limits: names and the inbox need a `sh`, `sed`, `od` and `mv` on this computer
-(macOS, Linux, WSL); native Windows is not supported. Agents on other machines,
-and launchers other than stock Claude Code, stay unnamed. There is no queue
-viewer yet.
+Limits: names and the inbox need `sh`, `jq` and standard Unix tools (`sed`,
+`od`, `mv`, `find`) on this computer (macOS, Linux, WSL); install `jq` if
+`command -v jq` finds none. Native Windows is not supported. Agents on other
+machines, and launchers other than stock Claude Code, stay unnamed. There is
+no queue viewer yet.
 
 ### Workspace and project folder
 

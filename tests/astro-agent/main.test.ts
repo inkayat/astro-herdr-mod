@@ -26,6 +26,7 @@ let hcCalls: string[][] = [];
 let hcResult = { code: 0, stdout: "", stderr: "" };
 let resolved = { code: 0, stdout: "/opt/bin/claude\n", stderr: "" };
 let delivery = { code: 0, stdout: "queued 1796400000-1-0a0b0c0d for alice\nnotified alice\n", stderr: "" };
+let drafts = 0;
 let files: Record<string, string> = {};
 let peers: Peer[] = [];
 let modProps: Record<string, string> | null = null;
@@ -38,8 +39,11 @@ const idOf = (address: string) => `aa-00000000-0000-4000-8000-${Buffer.from(addr
 const peer = (address: string, name: string | null, status: string | null = "idle", state = "live", labels: Record<string, string> | null = { "astro-agent": idOf(address) }) =>
   ({ address, name, labels, state, status });
 const resolveCall = ["exec", "--", "sh", "-c", 'command -v -- "$1"', "astro", "claude"];
-const deliveryCall = (address: string, name: string, body: string) =>
-  ["exec", "--timeout", "115", "--", "sh", command, "send", "--id", idOf(address), "--body", body, "--", name];
+const draftCall = ["exec", "--", "sh", command, "draft"];
+const draftPath = (n: number) => `/app/astro-agent/drafts/179640000${n}-1-0a0b0c0d`;
+/** The panel asks for a private draft, writes the message there, and sends only the draft's path. */
+const deliveryCalls = (address: string, name: string, n: number) =>
+  [draftCall, ["exec", "--timeout", "115", "--", "sh", command, "send", "--id", idOf(address), "--draft", draftPath(n), "--", name]];
 const launched = () => sent.map(args => args.argv);
 const launchers = () => [["claude"], ["codex", "--no-daemon"], ["gemini"], ["hermes"], ["pi"]].map(run => ({ key: run[0], name: run[0], run, installed: true }));
 
@@ -86,7 +90,8 @@ mock.module("herdr", () => ({
     if (program !== "hc") throw new Error(`unexpected exec ${program}`);
     hcCalls.push(args);
     execTimeouts.push(options?.timeout);
-    if (execFailure) return Promise.reject(execFailure);
+    if (execFailure && args.includes("send")) return Promise.reject(execFailure);
+    if (args.includes("draft")) return Promise.resolve({ code: 0, stdout: `${draftPath(++drafts)}\n`, stderr: "" });
     return Promise.resolve(args[0] === "run" ? hcResult : args.includes("send") ? delivery : resolved);
   },
   home: () => "/Users/me",
@@ -151,7 +156,7 @@ beforeEach(() => {
   inputs = {}; sent = []; checkedOn = []; writes = 0; stored = null; rolePath = ""; folderPath = null; failing = ""; pending = [];
   hcCalls = []; hcResult = { code: 0, stdout: "", stderr: "" }; peers = []; modProps = null; files = {};
   resolved = { code: 0, stdout: "/opt/bin/claude\n", stderr: "" };
-  delivery = { code: 0, stdout: "queued 1796400000-1-0a0b0c0d for alice\nnotified alice\n", stderr: "" };
+  delivery = { code: 0, stdout: "queued 1796400000-1-0a0b0c0d for alice\nnotified alice\n", stderr: "" }; drafts = 0;
   commands = []; overlaysClosed = []; execTimeouts = []; execFailure = null;
   focus = null; activeSpace = "sp1"; heldChecks = null;
   machineLayouts = [{ name: null, layout: "ready" }, { name: "box", layout: "ready" }, { name: "down", layout: "unavailable" }];
@@ -476,36 +481,51 @@ test("a message is queued as data for the chosen agent's identity, whatever its 
   const click = await open();
   await click("mode:message");
   await click("to:t1");
-  inputs["Message text"].set_value(" -review src/x.rs; $(rm -rf ~) ");
+  inputs["Message text"].set_value(" -review src/x.rs; $(rm -rf ~)\nASTRO_MESSAGE\nlast ");
   await click("send");
   expect(texts).toContain("Queued for alice and notified.");
   expect(inputs["Message text"].value()).toBe("");
   expect(files[command]).toBe(readFileSync(new URL("../../src/astro-agent/astro-msg.sh", import.meta.url), "utf8"));
-  delivery = { code: 10, stdout: "queued 1796400001-2-0a0b0c0e for carol\n", stderr: "astro-msg: queued; not notified: carol is blocked\n" };
+  delivery = { code: 10, stdout: "queued 1796400001-2-0a0b0c0e for carol\nnot notified: carol is blocked\n", stderr: "" };
   await click("to:t6");
   inputs["Message text"].set_value("next");
   await click("send");
   expect(texts.join("\n")).toMatch(/Queued for carol; not notified: carol is blocked/);
   expect(inputs["Message text"].value()).toBe("");
-  expect(hcCalls).toEqual([deliveryCall("t1", "alice", "-review src/x.rs; $(rm -rf ~)"), deliveryCall("t6", "carol", "next")]);
+  expect(hcCalls).toEqual([...deliveryCalls("t1", "alice", 1), ...deliveryCalls("t6", "carol", 2)]);
+  // The message travels only as a private file; no process argument carries it.
+  expect(files[draftPath(1)]).toBe("-review src/x.rs; $(rm -rf ~)\nASTRO_MESSAGE\nlast");
+  expect(files[draftPath(2)]).toBe("next");
+  expect(hcCalls.flat().some(arg => arg.includes("rm -rf") || arg.includes("next"))).toBe(false);
   expect(sent).toEqual([]);
   expect(commands).toEqual([]);
 });
 
-test("a message that was not queued, or whose fate is unknown, stays in the composer", async () => {
+test("only a refusal before queueing says Not queued; a missing or partial receipt keeps the message and asks to check", async () => {
   peers = [peer("t1", "alice")];
   const click = await open();
   await click("mode:message");
   await click("to:t1");
+  for (const [answer, shown, kept] of [
+    [{ code: 2, stdout: "refused: the name alice now belongs to a different agent; choose it again\n", stderr: "" },
+      /Not queued for alice: the name alice now belongs to a different agent/, true],
+    [{ code: 1, stdout: "", stderr: JSON.stringify({ error: { kind: "unavailable", message: "lost the core's reply" } }) },
+      /not confirmed: lost the core's reply\. Check alice's inbox before sending again/, true],
+    [{ code: 11, stdout: "queued 1796400000-1-0a0b0c0d for alice\nnotice unconfirmed: connection reset\n", stderr: "" },
+      /Queued for alice; notice unconfirmed: connection reset/, false],
+    [{ code: 1, stdout: "queued 1796400000-1-0a0b0c0d for alice\n", stderr: "" }, /Queued for alice; notice unconfirmed/, false],
+  ] as const) {
+    inputs["Message text"].set_value("hello");
+    delivery = answer;
+    await click("send");
+    expect(texts.join("\n")).toMatch(shown);
+    expect(inputs["Message text"].value()).toBe(kept ? "hello" : "");
+  }
   inputs["Message text"].set_value("hello");
-  delivery = { code: 1, stdout: "", stderr: "astro-msg: the name alice now belongs to a different agent; choose it again\n" };
-  await click("send");
-  expect(texts.join("\n")).toMatch(/Not queued for alice: the name alice now belongs to a different agent/);
-  expect(inputs["Message text"].value()).toBe("hello");
   execFailure = new Error("hc took longer than 120 s and was stopped");
   await click("send");
   expect(execTimeouts.at(-1)).toBeGreaterThan(60_000);
-  expect(texts.join("\n")).toMatch(/hc took longer.*Check alice's inbox/);
+  expect(texts.join("\n")).toMatch(/not confirmed: hc took longer.*Check alice's inbox/);
   expect(inputs["Message text"].value()).toBe("hello");
 });
 
@@ -541,7 +561,7 @@ test("docked beside a chat, the composer opens ready, leaves out exactly that ch
   await click("to:t6");
   inputs["Message text"].set_value("please review");
   await click("send");
-  expect(hcCalls).toEqual([deliveryCall("t6", "bob", "please review")]);
+  expect(hcCalls).toEqual(deliveryCalls("t6", "bob", 1));
   expect(sent).toEqual([]);
   expect(commands).toEqual([]);
 });

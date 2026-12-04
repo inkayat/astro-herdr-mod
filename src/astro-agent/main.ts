@@ -4,15 +4,16 @@ import { View, div, type AsyncContext, type Context, type FocusHandle } from "gp
 import { InputState, h_flex, v_flex } from "gpui-base";
 import { appHome, checking, closeOverlay, exec, focused, home, knownAgents, machines, pickFiles, pickFolder, props, readTextFile, run, spaces, terminals, theme, writeTextFile, type SpaceInfo } from "herdr";
 import { button, field, form, input, note, type Theme } from "./form";
-import { capabilities, namedRun, newLaunch, resumeLaunch, validateChoices, type Choices, type Instance, type Launcher, type Target } from "./launch";
+import { inboxFiles } from "./inbox";
+import { capabilities, namedRun, newLaunch, resumeLaunch, validateChoices, validId, validName, type Choices, type Instance, type Launcher, type Target } from "./launch";
 import { registry, type Registry } from "./registry";
 
 const defaults: Choices = { model: "", effort: "", skills: [], roleRef: "", memories: false };
 const ready = (space: SpaceInfo) => machines().some(machine => machine.name === space.machine && machine.layout === "ready");
-/** Live, named Astro Agents on this computer; another machine's addresses carry a `machine/` prefix. */
+/** Live, named Astro Agents on this computer, each labelled with its identity; another machine's addresses carry a `machine/` prefix. */
 const astroAgents = () => terminals().filter(terminal => terminal.state === "live" && typeof terminal.name === "string"
-  && terminal.labels?.["astro-agent"] && !String(terminal.address).includes("/"));
-// herdr-core holds a send while the person drafts in that chat, up to 60 s after their last key by default; `hc()` stops at 30 s.
+  && validId(String(terminal.labels?.["astro-agent"] ?? "")) && !String(terminal.address).includes("/"));
+// The inbox command waits while herdr-core holds its notice for a person's draft, up to 60 s after their last key by default.
 const sendLimit = 120_000;
 function hcFailure({ code, stderr }: { code: number; stderr: string }) {
   try {
@@ -30,7 +31,7 @@ export default class AstroAgent extends View {
   private skillName!: InputState;
   private agentName!: InputState;
   private messageText!: InputState;
-  private recipient?: { address: string; name: string };
+  private recipient?: { address: string; name: string; id: string };
   private sentNote = "";
   private target?: Target;
   private launchers?: Launcher[];
@@ -184,15 +185,33 @@ export default class AstroAgent extends View {
     this.action(cx, async () => {
       if (!instance && this.skillName.value().trim()) throw new Error("Add or clear the typed skill name before launching.");
       const name = instance ? "" : this.agentName.value().trim();
-      if (name && target.machine !== null) throw new Error("Names are available only for workspaces on this computer.");
-      if (name && terminals().some(terminal => terminal.state === "live" && terminal.name === name && !String(terminal.address).includes("/"))) {
-        throw new Error(`An agent named ${name} is already running. Choose another name.`);
+      if (name) {
+        if (target.machine !== null) throw new Error("Names are available only for workspaces on this computer.");
+        validName(name);
+        if (agent.key !== "claude" || capabilities(agent, null).resume !== "claude") {
+          throw new Error("Names are available for Claude Code, the launcher Astro has verified to load the inbox skill a named agent uses.");
+        }
+        if (terminals().some(terminal => terminal.state === "live" && terminal.name === name && !String(terminal.address).includes("/"))) {
+          throw new Error(`An agent named ${name} is already running. Choose another name.`);
+        }
       }
       const choices = instance?.choices ?? this.choices;
       const launch = instance
         ? { args: resumeLaunch(instance, agent, target), instance: null }
         : newLaunch(agent, target, choices, `aa-${randomUUID()}`);
-      const named = name ? namedRun({ ...launch.args, folder: launch.args.folder || home() }, name) : null;
+      let named: string[] | null = null;
+      if (name && launch.instance) {
+        // herdr-core resolves the launcher where it starts terminals and then spawns that path directly; a shell function or alias is no program.
+        const launcher = launch.args.argv[0];
+        const found = await exec("hc", ["exec", "--", "sh", "-c", 'command -v -- "$1"', "astro", launcher]);
+        const program = found.stdout.trim();
+        if (found.code !== 0 || !program.startsWith("/") || program.includes("\n")) {
+          throw new Error(`Astro can name only a launcher that is a program on herdr-core's PATH, and ${launcher} is not one there.`);
+        }
+        const inbox = await this.writeInbox();
+        named = namedRun({ ...launch.args, folder: launch.args.folder || home(),
+          argv: [program, ...launch.args.argv.slice(1), "--plugin-dir", inbox.plugin] }, name, launch.instance.id);
+      }
       await this.checkFiles(agent, target, choices);
       if (this.closed) return;
       if (launch.instance?.resume) {
@@ -212,7 +231,17 @@ export default class AstroAgent extends View {
     });
   }
 
-  /** Delivery stays with herdr-core: it types into that one terminal, waits for a person's draft and refuses a blocked agent. */
+  /** Astro's inbox command and the Claude Code plugin that teaches named agents to use it, rewritten only when they changed. */
+  private async writeInbox() {
+    const inbox = inboxFiles(`${appHome()}/astro-agent`);
+    for (const [path, text] of inbox.files) {
+      const current = await readTextFile(path);
+      if (current !== text) await writeTextFile(path, text, current);
+    }
+    return inbox;
+  }
+
+  /** The message goes to the agent's own inbox; Astro's inbox command types at most a fixed notice into its conversation. */
   private send(cx: Context) {
     const to = this.recipient;
     if (!to) return;
@@ -220,25 +249,21 @@ export default class AstroAgent extends View {
     this.action(cx, async () => {
       const text = this.messageText.value().trim();
       if (!text) throw new Error("Write a message first.");
-      const peer = astroAgents().find(agent => agent.address === to.address && agent.name === to.name);
-      if (!peer) throw new Error(`${to.name} is no longer running. Choose a live agent.`);
-      const status = peer.status;
-      // --if has herdr-core recheck the status as it types, and it accepts only these two words.
-      if (status !== "idle" && status !== "working") {
-        throw new Error(`${to.name} is ${status ?? "not reporting a status"}. Astro sends only to an idle or working agent, which herdr-core rechecks as it types.`);
+      if (!astroAgents().some(agent => agent.address === to.address && agent.name === to.name && agent.labels["astro-agent"] === to.id)) {
+        throw new Error(`${to.name} is no longer running. Choose a live agent.`);
       }
-      let result: { code: number; stderr: string };
-      try { result = await exec("hc", ["send", "--json", "--if", status, "--", peer.address, text], { timeout: sendLimit }); }
-      catch (error) { throw new Error(`Delivery to ${to.name} not confirmed: ${(error as Error).message}. Check ${to.name}'s conversation before sending again.`); }
-      if (result.code !== 0) {
-        const { kind, message } = hcFailure(result);
-        // herdr-core refuses with these before it types anything; after any other failure the text may already be in.
-        throw new Error(["not_found", "finished", "blocked", "status_mismatch", "invalid_params", "usage"].includes(kind)
-          ? `Not sent to ${to.name}: ${message}`
-          : `Delivery to ${to.name} not confirmed: ${message}. Check ${to.name}'s conversation before sending again.`);
+      const inbox = await this.writeInbox();
+      let result: { code: number; stdout: string; stderr: string };
+      try {
+        result = await exec("hc", ["exec", "--timeout", "115", "--", "sh", inbox.script, "send", "--id", to.id, "--body", text, "--", to.name], { timeout: sendLimit });
+      } catch (error) {
+        throw new Error(`${(error as Error).message}. Check ${to.name}'s inbox before sending again.`);
       }
+      const reason = result.stderr.trim().replace(/^astro-msg: /, "").replace(/^queued; /, "");
+      if (!/^queued \S+ for /m.test(result.stdout)) throw new Error(`Not queued for ${to.name}: ${reason || `the inbox command exited with code ${result.code}`}`);
       this.messageText.set_value("");
-      this.sentNote = `Sent to ${to.name}.`;
+      this.sentNote = result.code === 0 ? `Queued for ${to.name} and notified.`
+        : `Queued for ${to.name}; ${reason || "not notified"}. It stays in ${to.name}'s inbox.`;
     });
   }
 
@@ -247,7 +272,7 @@ export default class AstroAgent extends View {
     const origin = this.origin;
     if (!origin || this.busy) return;
     // The docked composer starts empty, so docking would drop an unsent message.
-    if (this.messageText.value().trim()) {
+    if (this.messageText.value() !== "") {
       this.actionError = "Send or clear your message before docking; the docked composer starts empty.";
       cx.notify();
       return;
@@ -262,14 +287,14 @@ export default class AstroAgent extends View {
     return v_flex().gap(12)
       .child(field("To", agents.length
         ? h_flex().flex_wrap().gap(5).children(agents.map(agent => button(t, `to:${agent.address}`, `${agent.name} · ${agent.status ?? "no status"}`, cx => {
-          this.recipient = { address: agent.address, name: agent.name };
+          this.recipient = { address: agent.address, name: agent.name, id: agent.labels["astro-agent"] };
           this.sentNote = ""; this.actionError = ""; cx.notify();
         }, { disabled: this.busy, selected: this.recipient?.address === agent.address })))
         : note(t, this.docked && !this.source
           ? "This composer does not know which chat it was opened from, so it offers no one. Close it and dock it again from Astro Agent: Message an agent."
           : "No named Astro Agent is running on this computer. Give an agent a name when you create it.")))
       .child(field("Message", v_flex().gap(5).child(input(t, this.messageText, "Message text", this.busy))
-        .child(note(t, "Herdr types it into that agent's conversation and presses Enter, after any draft you are typing there."))))
+        .child(note(t, "Astro queues it in that agent's inbox and types only a short notice into its conversation, after any draft you are typing there."))))
       .when(this.sentNote, el => el.child(note(t, this.sentNote)))
       .when(!this.docked && origin, el => el.child(h_flex().child(button(t, "dock",
         `Dock below ${terminals().find(terminal => terminal.address === origin!.address)?.name ?? origin!.address}`, cx => this.dock(cx), { disabled: this.busy }))));
@@ -308,7 +333,7 @@ export default class AstroAgent extends View {
       .child(field("Name", target.machine
         ? note(t, "Names are available only for workspaces on this computer.")
         : v_flex().gap(5).child(input(t, this.agentName, "Agent name", this.busy))
-          .child(note(t, "Optional. Other agents and Message reach it by this name. Leave it empty for an unnamed agent."))))
+          .child(note(t, "Optional, for Claude Code. People and other named agents then message it by this name through its Astro inbox."))))
       .child(div().font_semibold().child("Launcher"))
       .child(this.loadingError ? note(t, this.loadingError) : !this.launchers ? note(t, "Checking launchers…")
         : this.launchers.length === 0 ? note(t, "Herdr has no configured agent launchers on this machine.")

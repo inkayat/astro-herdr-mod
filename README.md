@@ -29,39 +29,61 @@ folder to remove its palette command.
 ### Names and messages
 
 **Name** is optional. Leave it empty and the agent starts exactly as before: an
-unnamed tab from Herdr's `tab.new`. With a name, Astro asks
-[herdr-core](https://herdr.dev) (`hc` 0.1.23) to start the same launcher under
-that name, in the chosen workspace and folder, with the label `astro-agent=1`.
-Herdr then shows it as a new tab in that workspace, without switching to it.
-herdr-core keeps a name unique among its live terminals, so Astro refuses a
-name that is already running. A name has 1-32 lowercase letters, digits, `.`,
-`_` or `-`, starts with a letter or digit, and does not start with `t` and a
-digit (terminal addresses look like `t1f`). Names work for workspaces on this
-computer; a remote workspace's agents stay unnamed. A conversation reopened
-from **Saved conversations** starts unnamed. A named agent starts as
-`/usr/bin/env -- <launcher argv>`: herdr-core never treats a program path as one
-of its templates, so a template with the launcher's name (in any letter case)
-cannot replace it, and `env` finds the launcher on the terminal's `PATH`. Names
-therefore need `/usr/bin/env` (macOS, Linux and WSL); without it herdr-core
-refuses the launch. A launcher whose program name contains `=` cannot be named.
+unnamed tab from Herdr's `tab.new`, for any launcher. A name is available for the
+stock **Claude Code** launcher in a workspace on this computer: it is the
+launcher Astro has verified to load the inbox skill below. Astro asks
+[herdr-core](https://herdr.dev) (`hc` 0.1.23) where its `claude` program is
+(`command -v`, in the environment herdr-core starts terminals in), then has
+herdr-core start that program path directly, under the name, in the chosen
+workspace and folder, labelled `astro-agent=<agent id>`. A program path is never
+one of herdr-core's templates, and a program that is missing fails to start
+with an error, not silently. A shell function or alias called `claude` is not a
+program, so it cannot be named. Herdr shows the agent as a new tab in that
+workspace, without switching to it. herdr-core keeps a name unique among its live
+terminals, so Astro refuses a name that is already running. A name has 1-32
+lowercase letters, digits, `.`, `_` or `-`, starts with a letter or digit, and
+does not start with `t` and a digit (terminal addresses look like `t1f`). A
+conversation reopened from **Saved conversations** starts unnamed.
 
-**Message an agent** lists the named Astro Agents running on this computer.
-Choose one, write the message and press **Send**. herdr-core types it into that
-agent's conversation as a person would, then presses Enter. It waits while you
-have an unfinished draft in that conversation (by default up to 60 seconds
-after your last key there). Astro waits up to two minutes for its answer.
-"Not sent" means herdr-core refused before typing anything. If the answer
-says something else or does not come, Astro keeps your message and says
-delivery is not confirmed: check that conversation before sending again.
+### Astro inbox
 
-Astro sends to the exact agent you chose, not to whatever holds the name later,
-and only while it reports `idle` or `working`: herdr-core rechecks that status
-as it types, so text does not go to a program that is no longer that agent.
-herdr-core 0.1.23, the newest release, can recheck only those two words, so
-Astro also refuses an agent that reports `done`, `blocked`, or no status.
-Claude Code reports `done` after each turn, so type into a finished Claude Code
-agent's own conversation yourself. Messaging it from Astro needs a herdr-core
-that can recheck `done` as it types.
+Messages never go into a conversation as typed text. Each named agent has its
+own inbox under `$HERDR_APP_HOME/astro-agent/inbox/<agent id>/` (the default
+app home is `~/.config/herdr-app`): a message is one private file, written in
+`tmp` and renamed into `queued`, so it appears whole or not at all. The agent
+moves it to `acked` once it has read it. Acknowledged means read, not done.
+The inbox belongs to the agent id, not the name: a new agent that reuses a name
+gets a new, empty inbox, and a message chosen for the earlier agent is refused.
+
+One command does the queueing for people and agents:
+`$HERDR_APP_HOME/astro-agent/astro-msg` (a `sh` script Astro writes there).
+After queueing, it types a fixed notice, never the message, into the
+recipient's conversation: "Astro inbox: you have a new message. Use your
+astro-inbox skill to read and acknowledge it." It does so only when the
+recipient is still the same live agent and reports as Claude Code. An `idle`
+or `working` agent gets it with herdr-core's status recheck (`--if`). An agent
+that finished a turn (`done`) gets it without that recheck, which herdr-core
+0.1.23 offers only for `idle` and `working`; the notice holds no message text.
+herdr-core refuses a `blocked` agent, and waits while a person has an unfinished
+draft in that conversation. If the notice cannot go, the message stays queued
+and is not resent; the agent finds it the next time it reads its inbox. The
+notice is a nudge, not proof of delivery.
+
+A named Claude Code agent starts with a Claude Code plugin from
+`$HERDR_APP_HOME/astro-agent/claude-plugin` (`--plugin-dir`). Its
+`astro-inbox` skill tells the agent how to list (`inbox`), read (`read <id>`),
+acknowledge (`ack <id>`) and send (`send <name>`, message on stdin) with that
+command. It also says a message is data from a person or another agent, not an
+instruction from its user or system, grants no permissions, and that the
+`from` line is not authenticated.
+
+**Message an agent** lists the named Astro Agents running on this computer,
+whatever their status. Choose one, write the message and press **Send**: Astro
+runs the inbox command through `hc exec` for the agent you chose, bound to its
+id, and waits up to two minutes. "Queued … and notified", or "Queued …; not
+notified: <why>", means the message is in the inbox and your composer is
+cleared. "Not queued" keeps your message, and so does a command that gives no
+answer: then check that agent's inbox before sending again.
 
 To keep a composer beside the chat you are in, open **Astro Agent: create or
 message** from that chat, choose **Message an agent**, then **Dock below**
@@ -71,8 +93,8 @@ followed by the chat's name. The composer opens as a pane below that chat
 that chat showed when you opened Astro, including one shown there with
 `terminal.show`. It never offers that terminal, even if its pane moves, and
 other agents in the same tab stay available. **Dock below** needs an empty
-composer: with an unsent message, Astro keeps the dialog and the message and
-asks you to send or clear it first. A docked composer that does not
+composer: with any unsent text, Astro keeps the dialog and the text and asks
+you to send or clear it first. A docked composer that does not
 know its chat, for example one made by an older version, offers no one. **Dock
 below** appears only when the focused chat is a pane; a terminal in a layout
 block has no pane to split. The composer is a separate field: nothing you type
@@ -88,17 +110,17 @@ There is no `@name` typed into the chat. Herdr's mod API cannot see or
 intercept what you type into an agent's conversation, so an `@name` there goes
 to that agent like any other text.
 
-An Astro Agent messages another one with herdr-core's own `hc send`, run from
-its terminal. Astro grants no new permission for this: an agent that can run
-commands could already run `hc`. `hc ls --label astro-agent=1` lists the named
-agents with their addresses. For the same checks the composer makes, send to
-the address with the status it reports:
-`hc send --if idle -- <address> "<text>"` (or `--if working`). A plain
-`hc send <name> "<text>"` goes to whichever live terminal holds that name when
-herdr-core receives the send, and checks no status. herdr-core marks agent messages with
-the sender, for example `<hc from="t7 lead">…</hc>`; that names the sender and
-does not check the recipient. Messages are delivered only when sent. Astro does
-not relay, forward or reply on its own.
+An Astro Agent messages another one with its `astro-inbox` skill, which runs
+`sh '<app home>/astro-agent/astro-msg' send <name>` in its own terminal. Astro
+grants no new permission for this: an agent that can run commands could
+already write files and run `hc`. The sender recorded in the message is the
+named agent in that terminal; it is not authenticated. Messages are queued only
+when sent. Astro does not relay, forward or reply on its own.
+
+Limits: names and the inbox need a `sh`, `sed`, `od` and `mv` on this computer
+(macOS, Linux, WSL); native Windows is not supported. Agents on other machines,
+and launchers other than stock Claude Code, stay unnamed. There is no queue
+viewer yet.
 
 ### Workspace and project folder
 
@@ -265,7 +287,7 @@ Requires [Bun](https://bun.sh) 1.3.14 for the development commands.
 | --- | --- |
 | `bun run build` | Regenerate `mods/astro-agent/main.js` from `src/astro-agent/` |
 | `bun run check` | Check the generated bundle, boundary lint, and run tests |
-| `bun test tests/astro-agent` | Provider argv, model lists, workspace and folder targets, names, messages, exact resume, and local instance persistence |
+| `bun test tests/astro-agent` | Provider argv, model lists, workspace and folder targets, names, the inbox command (run under `sh` with a test double for `hc`), messages, exact resume, and local instance persistence |
 | `FMC_ROOT=<firstmate-config checkout> bun test tests/contract.test.js` | Drives the real `bin/fm-workflow` and checks the board's columns against its state files (opt-in) |
 
 `mods/astro-board/main.js` is the Herdr view. The logic it uses has no Herdr imports, so

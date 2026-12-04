@@ -192,17 +192,21 @@ export function newLaunch(agent: Launcher, target: Target, choices: Choices, id:
     argv: launchArgv(agent, profile, choices, id, false) } };
 }
 
-/** herdr-core starts the agent under a name unique among its live terminals, and Herdr shows it as a new tab in the space. */
-export function namedRun(args: { space: string; folder: string; argv: string[] }, name: string) {
-  // herdr-core 0.1.23's rule; Astro also refuses every t+digit name because addresses such as t1f look like that.
+/** herdr-core's name rule (0.1.23); Astro also refuses every t+digit name because addresses such as t1f look like that. */
+export function validName(name: string) {
   if (!/^[a-z0-9][a-z0-9._-]{0,31}$/.test(name) || /^t\d/.test(name)) {
     throw new Error("Use a name of 1-32 lowercase letters, digits, '.', '_' or '-' that starts with a letter or digit, but not with t and a digit.");
   }
-  // herdr-core 0.1.23 never reads a program containing "/" as a template (templates.rs `load`), nor several arguments as a
-  // shell line; env then runs the launcher from the terminal's PATH. env would read a NAME=value program as a variable.
-  if (args.argv[0].includes("=")) throw new Error("Astro cannot name a launcher whose program name contains '='.");
+}
+
+/** herdr-core starts the agent under a name unique among its live terminals, labelled with its Astro identity, and Herdr shows it as a new tab in the space. */
+export function namedRun(args: { space: string; folder: string; argv: string[] }, name: string, id: string) {
+  validName(name);
+  if (!validId(id)) throw new Error("Invalid Astro agent identity.");
+  // herdr-core never reads a program containing "/" as a template (templates.rs `load`, 0.1.23), and spawns it directly.
+  if (!/^\/[^\n\r]*$/.test(args.argv[0] ?? "")) throw new Error("A named agent needs its launcher's resolved program path.");
   return ["run", "--bg", "--json", "--no-parent", "--name", name, "--cwd", args.folder,
-    "--label", `herdr.space=${args.space}`, "--label", "astro-agent=1", "--", "/usr/bin/env", "--", ...args.argv];
+    "--label", `herdr.space=${args.space}`, "--label", `astro-agent=${id}`, "--", ...args.argv];
 }
 
 export function resumeLaunch(instance: Instance, agent: Launcher, target: Target) {

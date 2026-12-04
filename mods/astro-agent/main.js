@@ -158,14 +158,20 @@ function capabilities(agent, machine) {
   };
 }
 var inboxBindings = new Map(Object.entries({
-  claude: { verified: "Claude Code 2.1.336", extend: (argv, inbox) => [...argv, "--plugin-dir", inbox.plugin] },
-  pi: { verified: "Pi 1.7.0", extend: (argv, inbox) => [...argv, "--skill", inbox.skill] },
-  codex: { verified: "Codex 0.173.0", extend: (argv, inbox) => [...argv, "-c", `developer_instructions=${JSON.stringify(inbox.contract)}`] },
-  hermes: { verified: "Hermes v0.23.6", extend: (argv, inbox) => [...argv[1] === "chat" ? argv : [argv[0], "chat", ...argv.slice(1)], "--query-file", inbox.firstTurn] }
+  claude: { stock: ["claude"], verified: "Claude Code 2.1.336", extend: (argv, inbox) => [...argv, "--plugin-dir", inbox.plugin] },
+  pi: { stock: ["pi"], verified: "Pi 1.7.0", extend: (argv, inbox) => [...argv, "--skill", inbox.skill] },
+  omp: { stock: ["omp"], verified: "OMP 19.4.3", extend: (argv, inbox) => [...argv, "--append-system-prompt", inbox.contractFile] },
+  codex: {
+    stock: ["codex", "--no-daemon"],
+    verified: "Codex 0.173.0",
+    extend: (argv, inbox) => [...argv, "-c", `developer_instructions=${JSON.stringify(inbox.contract)}`]
+  },
+  hermes: { stock: ["hermes"], verified: "Hermes v0.23.6", extend: (argv, inbox) => [...argv[1] === "chat" ? argv : [argv[0], "chat", ...argv.slice(1)], "--query-file", inbox.firstTurn] }
 }));
 function inboxBinding(agent, machine) {
   const binding = inboxBindings.get(agent.key);
-  return binding && machine === null && !capabilities(agent, null).reason ? binding : null;
+  const stock = binding && agent.run.length === binding.stock.length && binding.stock.every((word, i) => word === agent.run[i]);
+  return stock && machine === null ? binding : null;
 }
 var boundLaunchers = () => [...inboxBindings.values()].map((binding) => binding.verified);
 var skillLimit = 8;
@@ -517,12 +523,14 @@ function inboxFiles(root) {
     skill: skillDir,
     contract: text,
     firstTurn: `${plugin}/first-turn.md`,
+    contractFile: `${plugin}/contract.md`,
     drafts: `${root}/drafts`,
     files: [
       [script, astro_msg_default],
       [`${plugin}/.claude-plugin/plugin.json`, manifest],
       [`${skillDir}/SKILL.md`, skill(text)],
-      [`${plugin}/first-turn.md`, firstTurn(text)]
+      [`${plugin}/first-turn.md`, firstTurn(text)],
+      [`${plugin}/contract.md`, text]
     ]
   };
 }

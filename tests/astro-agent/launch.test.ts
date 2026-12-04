@@ -135,7 +135,8 @@ describe("named launches", () => {
 });
 
 test("only a stock launcher with a registered inbox binding, on this computer, can be named", () => {
-  const inbox = { plugin: "/a/astro-inbox", skill: "/a/astro-inbox/skills/astro-inbox", contract: "the contract", firstTurn: "/a/astro-inbox/first-turn.md" };
+  const inbox = { plugin: "/a/astro-inbox", skill: "/a/astro-inbox/skills/astro-inbox", contract: "the contract", firstTurn: "/a/astro-inbox/first-turn.md",
+    contractFile: "/a/astro-inbox/contract.md" };
   const extend = (key: string, argv: string[]) => inboxBinding(stock(key), null)?.extend(argv, inbox);
   expect(extend("claude", ["/opt/claude", "--session-id", "x"])).toEqual(["/opt/claude", "--session-id", "x", "--plugin-dir", "/a/astro-inbox"]);
   expect(extend("pi", ["/opt/pi"])).toEqual(["/opt/pi", "--skill", "/a/astro-inbox/skills/astro-inbox"]);
@@ -144,6 +145,8 @@ test("only a stock launcher with a registered inbox binding, on this computer, c
   expect(extend("hermes", ["/opt/hermes"])).toEqual(["/opt/hermes", "chat", "--query-file", "/a/astro-inbox/first-turn.md"]);
   expect(extend("hermes", ["/opt/hermes", "chat", "--reasoning", "high"]))
     .toEqual(["/opt/hermes", "chat", "--reasoning", "high", "--query-file", "/a/astro-inbox/first-turn.md"]);
+  expect(extend("omp", ["/opt/omp"])).toEqual(["/opt/omp", "--append-system-prompt", "/a/astro-inbox/contract.md"]);
+  expect(inboxBinding(agent("omp", ["omp", "--profile", "work"]), null)).toBeNull();
   for (const key of ["gemini", "opencode", "a-future-launcher", "toString", "__proto__"]) expect(inboxBinding(stock(key), null)).toBeNull();
   expect(inboxBinding(agent("claude", ["claude", "--dangerously-skip-permissions"]), null)).toBeNull();
   expect(inboxBinding(stock("claude"), "box")).toBeNull();

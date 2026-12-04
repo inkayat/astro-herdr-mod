@@ -46,8 +46,9 @@ export function inboxFiles(root: string): InboxContract & { script: string; draf
     skill: skillDir,
     contract: text,
     firstTurn: `${plugin}/first-turn.md`,
+    contractFile: `${plugin}/contract.md`,
     drafts: `${root}/drafts`,
     files: [[script, command], [`${plugin}/.claude-plugin/plugin.json`, manifest], [`${skillDir}/SKILL.md`, skill(text)],
-      [`${plugin}/first-turn.md`, firstTurn(text)]],
+      [`${plugin}/first-turn.md`, firstTurn(text)], [`${plugin}/contract.md`, text]],
   };
 }

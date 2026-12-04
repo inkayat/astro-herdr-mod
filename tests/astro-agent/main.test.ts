@@ -48,7 +48,7 @@ const draftPath = (n: number) => `/app/astro-agent/drafts/${draftName(n)}`;
 const deliveryCalls = (address: string, name: string, n: number) =>
   [draftCall, ["exec", "--timeout", "115", "--", "sh", command, "send", "--id", idOf(address), "--draft", draftName(n), "--", name]];
 const launched = () => sent.map(args => args.argv);
-const launchers = () => [["claude"], ["codex", "--no-daemon"], ["gemini"], ["hermes"], ["pi"]].map(run => ({ key: run[0], name: run[0], run, installed: true }));
+const launchers = () => [["claude"], ["codex", "--no-daemon"], ["gemini"], ["hermes"], ["omp"], ["pi"]].map(run => ({ key: run[0], name: run[0], run, installed: true }));
 
 function element(id?: string): any {
   const node: any = new Proxy({}, {
@@ -384,6 +384,7 @@ test("a named agent of every bound stock launcher starts its resolved program un
     ["pi", (id: string) => ["--session-id", id.slice(3), "--skill", "/app/astro-agent/astro-inbox/skills/astro-inbox"]],
     ["codex", () => ["--no-daemon", "-c", `developer_instructions=${JSON.stringify(contract)}`]],
     ["hermes", () => ["chat", "--query-file", "/app/astro-agent/astro-inbox/first-turn.md"]],
+    ["omp", () => ["--append-system-prompt", "/app/astro-agent/astro-inbox/contract.md"]],
   ] as const) {
     hcCalls = []; stored = null; resolved = { code: 0, stdout: `/opt/bin/${key}\n`, stderr: "" };
     const click = await open();
@@ -402,6 +403,7 @@ test("a named agent of every bound stock launcher starts its resolved program un
   // Hermes's one setup turn carries only the shared contract.
   expect(files["/app/astro-agent/astro-inbox/first-turn.md"]).toContain(contract);
   expect(files["/app/astro-agent/astro-inbox/first-turn.md"]).toMatch(/^Astro setup for this session/);
+  expect(files["/app/astro-agent/astro-inbox/contract.md"]).toBe(contract);
 });
 
 test("a named agent in a workspace without a folder starts in the home folder", async () => {

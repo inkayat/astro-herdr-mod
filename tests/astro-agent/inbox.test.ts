@@ -120,17 +120,31 @@ test("every launcher's agent gets the same notice, gated only by herdr-core's ow
   }
 });
 
-test("the command finds hc through the caller's PATH, relative entries included, after it moves into its own folder", () => {
-  // A PATH entry such as `hc/bin` is relative to the caller's folder, not to Astro's.
+test("the command finds its tools through the caller's PATH from the caller's project, even one whose name holds a colon", () => {
+  // PATH entries such as `bin` are relative to the caller's project, which is not Astro's folder; a colon in the project's
+  // name must not split anything. Both lookups and an empty entry (the project itself) are covered.
   send("alice", "first");
-  for (const path of ["hc/bin:/usr/bin:/bin", ":/usr/bin:/bin"]) {
-    if (path.startsWith(":")) copyFileSync(join(dir, "hc", "bin", "hc"), join(dir, "hc", "hc"));
-    const r = Bun.spawnSync(["sh", join(dir, "astro-msg"), "inbox"], { cwd: path.startsWith(":") ? join(dir, "hc") : dir,
-      env: { PATH: path, FAKE_HC: join(dir, "hc"), HC_TERMINAL_ID: "t1" } });
-    expect(r.stderr.toString()).toBe("");
-    expect(r.exitCode).toBe(0);
-    expect(r.stdout.toString()).toMatch(/ person\n$/);
+  for (const project of [join(dir, "plain"), join(dir, "with:colon")]) {
+    mkdirSync(join(project, "bin"), { recursive: true });
+    copyFileSync(join(dir, "hc", "bin", "hc"), join(project, "bin", "hc"));
+    copyFileSync(join(dir, "hc", "bin", "hc"), join(project, "hc"));
+    chmodSync(join(project, "bin", "hc"), 0o755);
+    chmodSync(join(project, "hc"), 0o755);
+    for (const path of ["bin:/usr/bin:/bin", ":/usr/bin:/bin"]) {
+      const r = Bun.spawnSync(["sh", join(dir, "astro-msg"), "inbox"], { cwd: project,
+        env: { PATH: path, FAKE_HC: join(dir, "hc"), HC_TERMINAL_ID: "t1" } });
+      expect(r.stderr.toString()).toBe("");
+      expect(r.exitCode).toBe(0);
+      expect(r.stdout.toString()).toMatch(/ person\n$/);
+    }
   }
+  // The project's bin is searched before /usr/bin, as the caller's shell would: a project-local jq wins.
+  const project = join(dir, "with:colon");
+  writeFileSync(join(project, "bin", "jq"), "#!/bin/sh\necho project-jq >> \"$FAKE_HC/jq-calls\"\nexec /usr/bin/jq \"$@\"\n");
+  chmodSync(join(project, "bin", "jq"), 0o755);
+  const r = Bun.spawnSync(["sh", join(dir, "astro-msg"), "inbox"], { cwd: project, env: { PATH: "bin:/usr/bin:/bin", FAKE_HC: join(dir, "hc"), HC_TERMINAL_ID: "t1" } });
+  expect(r.exitCode).toBe(0);
+  expect(readFileSync(join(dir, "hc", "jq-calls"), "utf8")).toMatch(/^project-jq\n/);
 });
 
 test("a reused name gets a fresh inbox; a send bound to the earlier agent is refused before queueing", () => {

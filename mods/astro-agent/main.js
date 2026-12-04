@@ -320,14 +320,27 @@ case $0 in
   */*) here=\${0%/*} ;;
   *) printf 'astro-msg: run it by its path, for example sh ./astro-msg\\n' >&2; exit 1 ;;
 esac
-# Commands are still found as the caller would find them: PATH entries relative to the caller's folder, and empty ones,
-# which mean that folder, are anchored to it ($PWD, set by sh) before the cd below.
-if [ -n "\${PATH-}" ]; then
+# Commands are found as the caller would find them. Before the cd below, each tool this command runs is looked up along
+# the caller's PATH, where relative and empty entries mean the caller's folder ($PWD, set by sh), and is then called by
+# the path found. No folder name goes back into PATH, where a colon in it would split it. After the cd, PATH keeps only
+# its absolute entries, for the programs those tools start themselves.
+if [ -n "\${PATH+set}" ]; then
+  for tool in hc jq sed od tr date mkdir chmod find rm mv cat ls head; do
+    rest="$PATH:"
+    while [ -n "$rest" ]; do
+      entry=\${rest%%:*} rest=\${rest#*:}
+      case $entry in /*) dir=$entry ;; '') dir=$PWD ;; *) dir=$PWD/$entry ;; esac
+      if [ -f "$dir/$tool" ] && [ -x "$dir/$tool" ]; then
+        # Only the fixed tool name is part of the evaluated text; the path found stays in a variable.
+        eval "tool_$tool=\\$dir/$tool; $tool() { \\"\\$tool_$tool\\" \\"\\$@\\"; }"
+        break
+      fi
+    done
+  done
   rest="$PATH:" path=''
   while [ -n "$rest" ]; do
     entry=\${rest%%:*} rest=\${rest#*:}
-    case $entry in /*) ;; *) entry="$PWD\${entry:+/$entry}" ;; esac
-    path="$path\${path:+:}$entry"
+    case $entry in /*) path="$path\${path:+:}$entry" ;; esac
   done
   PATH=$path
 fi
@@ -454,7 +467,7 @@ case $command in
   draft)
     mkdir -p "$drafts" && own_drafts && chmod 700 "$drafts" || fail "cannot make Astro's private drafts folder"
     # No timer: each new draft first removes unsent drafts older than a day; until then they stay in this private folder.
-    find "$drafts" -type f -mmin +1440 -exec rm -f {} + 2>/dev/null
+    find "$drafts" -type f -mmin +1440 -exec "\${tool_rm:-rm}" -f {} + 2>/dev/null
     msg="$(date +%s)-$$-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \\n')"
     is_msg "$msg" || fail "cannot make a draft name"
     # The new draft's path as the caller spelled this folder: the same folder this command now works in.
@@ -470,7 +483,7 @@ case $command in
   read)
     [ $# -eq 1 ] && is_msg "$1" || fail "usage: astro-msg read <message id>"
     box=$(mybox) || exit 1
-    for state in queued acked; do [ -f "$box/$state/$1" ] && exec cat "$box/$state/$1"; done
+    for state in queued acked; do [ -f "$box/$state/$1" ] && { cat "$box/$state/$1"; exit; }; done
     fail "no message $1 in your inbox" ;;
   ack)
     [ $# -eq 1 ] && is_msg "$1" || fail "usage: astro-msg ack <message id>"

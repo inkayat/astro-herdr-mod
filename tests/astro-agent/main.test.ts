@@ -19,6 +19,12 @@ let machineLayouts: { name: string | null; layout: string }[] = [];
 let focus: { space: string; cwd: string | null } | null = null;
 let activeSpace = "sp1";
 let heldChecks: { resolve(value: unknown): void; reject(error: Error): void }[] | null = null;
+type Peer = { address: string; name: string | null; labels: Record<string, string> | null; state: string; status: string | null };
+let hcCalls: string[][] = [];
+let hcResult = { code: 0, stdout: "", stderr: "" };
+let peers: Peer[] = [];
+const peer = (address: string, name: string | null, status: string | null = "idle", state = "live", labels: Record<string, string> | null = { "astro-agent": "1" }) =>
+  ({ address, name, labels, state, status });
 const launched = () => sent.map(args => args.argv);
 const launchers = () => [["claude"], ["codex", "--no-daemon"], ["gemini"], ["hermes"], ["pi"]].map(run => ({ key: run[0], name: run[0], run, installed: true }));
 
@@ -61,6 +67,8 @@ mock.module("herdr", () => ({
   checking: () => false,
   closeOverlay() {},
   focused: () => focus,
+  hc: (args: string[]) => { hcCalls.push(args); return Promise.resolve(hcResult); },
+  home: () => "/Users/me",
   knownAgents: ({ on }: { on: string | null }) => {
     checkedOn.push(on);
     if (!heldChecks) return Promise.resolve(launchers());
@@ -77,7 +85,8 @@ mock.module("herdr", () => ({
     return Promise.resolve(stored);
   },
   run: (_: string, args: Sent) => { sent.push(args); },
-  spaces: () => [space("sp1", "/project", null), space("sp2", "/other", null), space("sp3", "/srv/app", "box"), space("sp4", "/srv/down", "down")],
+  spaces: () => [space("sp1", "/project", null), space("sp2", "/other", null), space("sp3", "/srv/app", "box"), space("sp4", "/srv/down", "down"), space("sp5", "", null)],
+  terminals: () => peers,
   theme: () => ({}),
   writeTextFile: (_: string, text: string) => {
     if (failing === "write") throw new Error("stale /private/secret");
@@ -113,6 +122,7 @@ async function open() {
 
 beforeEach(() => {
   inputs = {}; sent = []; checkedOn = []; writes = 0; stored = null; rolePath = ""; folderPath = null; failing = ""; pending = [];
+  hcCalls = []; hcResult = { code: 0, stdout: "", stderr: "" }; peers = [];
   focus = null; activeSpace = "sp1"; heldChecks = null;
   machineLayouts = [{ name: null, layout: "ready" }, { name: "box", layout: "ready" }, { name: "down", layout: "unavailable" }];
 });
@@ -194,6 +204,7 @@ test("without a choice the agent starts in the active workspace and its folder",
   await click("agent:gemini");
   await click("launch");
   expect(sent).toEqual([{ space: "sp1", name: "gemini", folder: "/project", argv: ["gemini"] }]);
+  expect(hcCalls).toEqual([]);
 });
 
 test("the agent starts in the chosen workspace and project folder", async () => {
@@ -251,7 +262,7 @@ test("a workspace whose machine is unavailable is not offered", async () => {
 test("the model comes from the launcher's list, never from typed text", async () => {
   const codex = await open();
   await codex("agent:codex");
-  expect(Object.keys(inputs)).toEqual(["e.g. code-review"]);
+  expect(Object.keys(inputs)).toEqual(["e.g. code-review", "e.g. reviewer", "Message text"]);
   expect(texts).toContain("GPT-6.2-Sol");
   await codex("model:gpt-6.2-sol");
   await codex("launch");
@@ -326,4 +337,120 @@ test("only the newest launcher check decides what the dialog shows", async () =>
   render(view);
   expect(texts.join("\n")).not.toMatch(/Could not check/);
   expect([...clicks.keys()].filter(id => id.startsWith("agent:"))).toEqual(["agent:gemini"]);
+});
+
+test("a named agent starts through herdr-core under its name, in the chosen space and folder", async () => {
+  const click = await open();
+  await click("agent:claude");
+  inputs["e.g. reviewer"].set_value(" reviewer ");
+  await click("launch");
+  const [{ id }] = JSON.parse(stored!).instances;
+  expect(hcCalls).toEqual([["run", "--bg", "--json", "--no-parent", "--name", "reviewer", "--cwd", "/project",
+    "--label", "herdr.space=sp1", "--label", "astro-agent=1", "--", "claude", "--session-id", id.slice(3)]]);
+  expect(sent).toEqual([]);
+});
+
+test("a named agent in a workspace without a folder starts in the home folder", async () => {
+  const click = await open();
+  await click("space:sp5");
+  await click("agent:gemini");
+  inputs["e.g. reviewer"].set_value("helper");
+  await click("launch");
+  expect(hcCalls[0].slice(6, 8)).toEqual(["--cwd", "/Users/me"]);
+});
+
+test("a name herdr-core would refuse is rejected before anything is saved or started", async () => {
+  for (const name of ["Reviewer", "t7", "-x", "has space", "a".repeat(33)]) {
+    const click = await open();
+    await click("agent:claude");
+    inputs["e.g. reviewer"].set_value(name);
+    await click("launch");
+    expect(texts.join("\n")).toMatch(/name/i);
+  }
+  expect(hcCalls).toEqual([]);
+  expect(sent).toEqual([]);
+  expect(writes).toBe(0);
+});
+
+test("a name a live agent already holds is refused, whether Astro or herdr-core notices first", async () => {
+  peers = [peer("t3", "reviewer", "working", "live", null)];
+  const listed = await open();
+  await listed("agent:claude");
+  inputs["e.g. reviewer"].set_value("reviewer");
+  await listed("launch");
+  expect(texts.join("\n")).toMatch(/reviewer.*already/);
+  expect(hcCalls).toEqual([]);
+  expect(writes).toBe(0);
+  peers = [];
+  hcResult = { code: 1, stdout: "", stderr: JSON.stringify({ error: { kind: "name_taken", message: "a live terminal is already named \"reviewer\"" } }) };
+  const raced = await open();
+  await raced("agent:gemini");
+  inputs["e.g. reviewer"].set_value("reviewer");
+  await raced("launch");
+  expect(texts.join("\n")).toMatch(/already named "reviewer"/);
+});
+
+test("an agent in a remote workspace cannot be named and nothing starts", async () => {
+  const click = await open();
+  await click("space:sp3");
+  await click("agent:gemini");
+  inputs["e.g. reviewer"].set_value("remote-helper");
+  await click("launch");
+  expect(texts.join("\n")).toMatch(/this computer/);
+  expect(hcCalls).toEqual([]);
+  expect(sent).toEqual([]);
+});
+
+test("the message view offers only live, named Astro agents on this computer", async () => {
+  peers = [peer("t1", "alice"), peer("t2", "bob", null, "finished"), peer("t3", "zed", "idle", "live", null),
+    peer("box/t4", "far"), peer("t5", null), peer("t6", "carol", "working")];
+  const click = await open();
+  await click("mode:message");
+  expect([...clicks.keys()].filter(id => id.startsWith("to:"))).toEqual(["to:t1", "to:t6"]);
+});
+
+test("a message goes as data only to the chosen agent's address", async () => {
+  peers = [peer("t1", "alice"), peer("t6", "carol", "done")];
+  const click = await open();
+  await click("mode:message");
+  await click("to:t1");
+  inputs["Message text"].set_value(" -review src/x.rs; $(rm -rf ~) ");
+  await click("send");
+  expect(texts).toContain("Sent to alice.");
+  await click("to:t6");
+  inputs["Message text"].set_value("next");
+  await click("send");
+  expect(hcCalls).toEqual([
+    ["send", "--json", "--if", "idle", "--", "t1", "-review src/x.rs; $(rm -rf ~)"],
+    ["send", "--json", "--", "t6", "next"],
+  ]);
+});
+
+test("a recipient that is gone, renamed, blocked or not reporting is refused and nothing is sent", async () => {
+  for (const now of [[], [peer("t9", "alice")], [peer("t1", "alice", "blocked")], [peer("t1", "alice", null)]]) {
+    peers = [peer("t1", "alice")];
+    const click = await open();
+    await click("mode:message");
+    await click("to:t1");
+    inputs["Message text"].set_value("hello");
+    peers = now;
+    await click("send");
+    expect(texts.join("\n")).toMatch(/alice/);
+    expect(texts).not.toContain("Sent to alice.");
+  }
+  expect(hcCalls).toEqual([]);
+});
+
+test("an empty message is not sent, and a refusal from herdr-core is shown, not reported as sent", async () => {
+  peers = [peer("t1", "alice")];
+  const click = await open();
+  await click("mode:message");
+  await click("to:t1");
+  await click("send");
+  expect(hcCalls).toEqual([]);
+  hcResult = { code: 10, stdout: "", stderr: JSON.stringify({ error: { kind: "status_mismatch", message: "t1 is working, not idle" } }) };
+  inputs["Message text"].set_value("hello");
+  await click("send");
+  expect(texts.join("\n")).toMatch(/t1 is working, not idle/);
+  expect(texts).not.toContain("Sent to alice.");
 });

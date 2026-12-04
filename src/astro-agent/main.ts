@@ -2,13 +2,23 @@ import { randomUUID } from "crypto";
 import { exists } from "fs/promises";
 import { View, div, type AsyncContext, type Context, type FocusHandle } from "gpui-kit";
 import { InputState, h_flex, v_flex } from "gpui-base";
-import { appHome, checking, closeOverlay, focused, knownAgents, machines, pickFiles, pickFolder, props, readTextFile, run, spaces, theme, writeTextFile, type SpaceInfo } from "herdr";
-import { button, field, form, note, type Theme } from "./form";
-import { capabilities, newLaunch, resumeLaunch, validateChoices, type Choices, type Instance, type Launcher, type Target } from "./launch";
+import { appHome, checking, closeOverlay, focused, hc, home, knownAgents, machines, pickFiles, pickFolder, props, readTextFile, run, spaces, terminals, theme, writeTextFile, type SpaceInfo } from "herdr";
+import { button, field, form, input, note, type Theme } from "./form";
+import { capabilities, namedRun, newLaunch, resumeLaunch, validateChoices, type Choices, type Instance, type Launcher, type Target } from "./launch";
 import { registry, type Registry } from "./registry";
 
 const defaults: Choices = { model: "", effort: "", skills: [], roleRef: "", memories: false };
 const ready = (space: SpaceInfo) => machines().some(machine => machine.name === space.machine && machine.layout === "ready");
+/** Live, named Astro Agents on this computer; another machine's addresses carry a `machine/` prefix. */
+const astroAgents = () => terminals().filter(terminal => terminal.state === "live" && typeof terminal.name === "string"
+  && terminal.labels?.["astro-agent"] && !String(terminal.address).includes("/"));
+function hcError({ code, stderr }: { code: number; stderr: string }) {
+  try {
+    const message = JSON.parse(stderr)?.error?.message;
+    if (typeof message === "string") return message;
+  } catch {}
+  return stderr.trim() || `hc exited with code ${code}.`;
+}
 
 export default class AstroAgent extends View {
   private handle!: FocusHandle;
@@ -16,13 +26,17 @@ export default class AstroAgent extends View {
   private workspaceFolder = "";
   private launcherCheck = 0;
   private skillName!: InputState;
+  private agentName!: InputState;
+  private messageText!: InputState;
+  private recipient?: { address: string; name: string };
+  private sentNote = "";
   private target?: Target;
   private launchers?: Launcher[];
   private agent?: Launcher;
   private choices = defaults;
   private instances?: Instance[];
   private store?: Registry;
-  private mode: "new" | "resume" = "new";
+  private mode: "new" | "resume" | "message" = "new";
   private busy = false;
   private closed = false;
   private loadingError = "";
@@ -34,6 +48,9 @@ export default class AstroAgent extends View {
     this.handle.focus();
     this.skillName = InputState.new({ placeholder: "e.g. code-review" });
     this.skillName.on("submit", (_, cx) => this.pickSkill(cx));
+    this.agentName = InputState.new({ placeholder: "e.g. reviewer" });
+    this.messageText = InputState.new({ placeholder: "Message text" });
+    this.messageText.on("submit", (_, cx) => this.send(cx));
     if (checking()) return;
     const store = this.store = registry(appHome(), readTextFile, writeTextFile);
     const space = spaces().find(space => space.active);
@@ -147,10 +164,16 @@ export default class AstroAgent extends View {
     const store = this.store;
     this.action(cx, async () => {
       if (!instance && this.skillName.value().trim()) throw new Error("Add or clear the typed skill name before launching.");
+      const name = instance ? "" : this.agentName.value().trim();
+      if (name && target.machine !== null) throw new Error("Names are available only for workspaces on this computer.");
+      if (name && terminals().some(terminal => terminal.state === "live" && terminal.name === name && !String(terminal.address).includes("/"))) {
+        throw new Error(`An agent named ${name} is already running. Choose another name.`);
+      }
       const choices = instance?.choices ?? this.choices;
       const launch = instance
         ? { args: resumeLaunch(instance, agent, target), instance: null }
         : newLaunch(agent, target, choices, `aa-${randomUUID()}`);
+      const named = name ? namedRun({ ...launch.args, folder: launch.args.folder || home() }, name) : null;
       await this.checkFiles(agent, target, choices);
       if (this.closed) return;
       if (launch.instance?.resume) {
@@ -159,10 +182,51 @@ export default class AstroAgent extends View {
       }
       if (this.closed) return;
       if (!spaces().some(space => space.id === target.space && space.machine === target.machine)) throw new Error("The chosen workspace closed. Choose another workspace.");
-      // `run` only queues this command. No returned tab ID, confirmation or retry.
-      run("tab.new", launch.args);
+      if (named) {
+        const result = await hc(named);
+        if (result.code !== 0) throw new Error(`Herdr could not start ${name}: ${hcError(result)}`);
+      } else {
+        // `run` only queues this command. No returned tab ID, confirmation or retry.
+        run("tab.new", launch.args);
+      }
       this.dismiss();
     });
+  }
+
+  /** Delivery stays with herdr-core: it types into that one terminal, waits for a person's draft and refuses a blocked agent. */
+  private send(cx: Context) {
+    const to = this.recipient;
+    if (!to) return;
+    this.sentNote = "";
+    this.action(cx, async () => {
+      const text = this.messageText.value().trim();
+      if (!text) throw new Error("Write a message first.");
+      const peer = astroAgents().find(agent => agent.address === to.address && agent.name === to.name);
+      if (!peer) throw new Error(`${to.name} is no longer running. Choose a live agent.`);
+      const status = peer.status;
+      if (status !== "idle" && status !== "working" && status !== "done") {
+        throw new Error(`${to.name} is ${status ?? "not reporting a status"}. Astro sends only to an idle, working or done agent.`);
+      }
+      // --if has herdr-core recheck the status as it types; it accepts only idle and working.
+      const result = await hc(["send", "--json", ...(status === "done" ? [] : ["--if", status]), "--", peer.address, text]);
+      if (result.code !== 0) throw new Error(`Not sent to ${to.name}: ${hcError(result)}`);
+      this.messageText.set_value("");
+      this.sentNote = `Sent to ${to.name}.`;
+    });
+  }
+
+  private messageView(t: Theme) {
+    const agents = astroAgents();
+    return v_flex().gap(12)
+      .child(field("To", agents.length
+        ? h_flex().flex_wrap().gap(5).children(agents.map(agent => button(t, `to:${agent.address}`, `${agent.name} · ${agent.status ?? "no status"}`, cx => {
+          this.recipient = { address: agent.address, name: agent.name };
+          this.sentNote = ""; this.actionError = ""; cx.notify();
+        }, { disabled: this.busy, selected: this.recipient?.address === agent.address })))
+        : note(t, "No named Astro Agent is running on this computer. Give an agent a name when you create it.")))
+      .child(field("Message", v_flex().gap(5).child(input(t, this.messageText, "Message text", this.busy))
+        .child(note(t, "Herdr types it into that agent's conversation and presses Enter, after any draft you are typing there. Agents send the same way: hc send <name> \"<text>\"."))))
+      .when(this.sentNote, el => el.child(note(t, this.sentNote)));
   }
 
   private pickProject(cx: Context) {
@@ -195,6 +259,10 @@ export default class AstroAgent extends View {
   private newView(t: Theme, target: Target) {
     const agent = this.agent;
     const view = v_flex().gap(12)
+      .child(field("Name", target.machine
+        ? note(t, "Names are available only for workspaces on this computer.")
+        : v_flex().gap(5).child(input(t, this.agentName, "Agent name", this.busy))
+          .child(note(t, "Optional. Other agents and Message reach it by this name. Leave it empty for an unnamed agent."))))
       .child(div().font_semibold().child("Launcher"))
       .child(this.loadingError ? note(t, this.loadingError) : !this.launchers ? note(t, "Checking launchers…")
         : this.launchers.length === 0 ? note(t, "Herdr has no configured agent launchers on this machine.")
@@ -237,19 +305,22 @@ export default class AstroAgent extends View {
     const agent = this.agent;
     const mode = this.mode;
     return v_flex().id("astro-agent").size_full().p(16).gap(10).bg(t.popover).text_color(t.foreground).text_size(13)
-      .track_focus(this.handle).role("dialog").accessibility_label("Create Astro Agent")
-      .child(div().font_semibold().text_size(17).child("Create Astro Agent"))
-      .when(target, el => el.child(h_flex().flex_wrap().gap(5).children((["new", "resume"] as const).map(next =>
-        button(t, `mode:${next}`, next === "new" ? "New agent" : "Saved conversations", cx => {
-          this.mode = next; this.actionError = ""; cx.notify();
-        }, { disabled: this.busy, selected: mode === next })))))
+      .track_focus(this.handle).role("dialog").accessibility_label("Astro Agent")
+      .child(div().font_semibold().text_size(17).child("Astro Agent"))
+      .child(h_flex().flex_wrap().gap(5).children((["new", "resume", "message"] as const).map(next =>
+        button(t, `mode:${next}`, next === "new" ? "New agent" : next === "resume" ? "Saved conversations" : "Message an agent", cx => {
+          this.mode = next; this.actionError = ""; this.sentNote = ""; cx.notify();
+        }, { disabled: this.busy, selected: mode === next }))))
       .child(v_flex().id("astro-agent-fields").flex_1().min_h(0).overflow_y_scrollbar().pb(5).gap(12)
-        .child(this.placeView(t, target))
-        .when(target, el => el.child(mode === "new" ? this.newView(t, target!) : this.savedView(t, target!))))
+        .when(mode === "message", el => el.child(this.messageView(t)))
+        .when(mode !== "message", el => el.child(this.placeView(t, target)))
+        .when(mode !== "message" && target, el => el.child(mode === "new" ? this.newView(t, target!) : this.savedView(t, target!))))
       .when(this.actionError, el => el.child(div().text_color(t.blocked).child(this.actionError)))
       .child(h_flex().gap(8).justify_end()
         .child(button(t, "cancel", "Close", () => this.dismiss()))
         .when(mode === "new" && target, el => el.child(button(t, "launch", this.busy ? "Please wait…" : "Launch agent",
-          cx => { if (agent) this.launch(agent, cx); }, { primary: true, disabled: !agent || this.busy }))));
+          cx => { if (agent) this.launch(agent, cx); }, { primary: true, disabled: !agent || this.busy })))
+        .when(mode === "message", el => el.child(button(t, "send", this.busy ? "Sending…" : "Send",
+          cx => this.send(cx), { primary: true, disabled: !this.recipient || this.busy }))));
   }
 }

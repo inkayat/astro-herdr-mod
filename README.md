@@ -6,7 +6,7 @@ app mod under `mods/`, so you can install, open and close each one on its own.
 | Module | What it does |
 | --- | --- |
 | [`astro-board`](mods/astro-board) | A read-only kanban of [FirstMate](https://github.com/kunchenguid/firstmate) workflow runs that updates the moment a run changes step |
-| [`astro-agent`](mods/astro-agent) | Start a Herdr agent with provider-specific options and reopen supported conversations |
+| [`astro-agent`](mods/astro-agent) | Start a Herdr agent with provider-specific options, name it, message it, and reopen supported conversations |
 
 ## Astro Agent
 
@@ -20,11 +20,42 @@ test ! -e "$app_home/mods/astro-agent" &&
   cp -R mods/astro-agent "$app_home/mods/astro-agent"
 ```
 
-In the command palette, choose **Create Astro Agent**. The dialog lists Herdr's
-configured agents, marks uninstalled ones, and starts the chosen launcher in a
-native tab. It does not change `+`, program defaults, or the agent's native
-status and lifecycle. Close the dialog to cancel; remove the mod folder to
-remove its palette command.
+In the command palette, choose **Astro Agent: create or message**. The dialog
+lists Herdr's configured agents, marks uninstalled ones, and starts the chosen
+launcher in a native tab. It does not change `+`, program defaults, or the
+agent's native status and lifecycle. Close the dialog to cancel; remove the mod
+folder to remove its palette command.
+
+### Names and messages
+
+**Name** is optional. Leave it empty and the agent starts exactly as before: an
+unnamed tab from Herdr's `tab.new`. With a name, Astro asks
+[herdr-core](https://herdr.dev) (`hc` 0.1.23) to start the same launcher under
+that name, in the chosen workspace and folder, with the label `astro-agent=1`.
+Herdr then shows it as a new tab in that workspace, without switching to it.
+herdr-core keeps a name unique among its live terminals, so Astro refuses a
+name that is already running. A name has 1-32 lowercase letters, digits, `.`,
+`_` or `-`, starts with a letter or digit, and does not start with `t` and a
+digit (terminal addresses look like `t1f`). Names work for workspaces on this
+computer; a remote workspace's agents stay unnamed. A conversation reopened
+from **Saved conversations** starts unnamed.
+
+**Message an agent** lists the named Astro Agents running on this computer.
+Choose one, write the message and press **Send**. herdr-core types it into that
+agent's conversation as a person would, then presses Enter. It waits while you
+have an unfinished draft in that conversation, and refuses a `blocked` agent.
+Astro sends to the exact agent you chose, not to whatever holds the name later.
+It refuses an agent that stopped, is `blocked`, or reports no agent status, so
+text never goes to a plain shell.
+
+An Astro Agent messages another one with herdr-core's own command, run from
+its terminal: `hc send <name> "<text>"`. `hc ls --label astro-agent=1` lists
+the named ones. Ask an agent to do this, for example: *"Ask reviewer to check
+src/x.rs with `hc send reviewer '...'`."* Astro grants no new permission
+for this: an agent that can run commands could already run `hc`. herdr-core
+marks these messages with the sender, for example
+`<hc from="t7 lead">…</hc>`. Messages are delivered only when sent. Astro
+does not relay, forward or reply on its own.
 
 ### Workspace and project folder
 
@@ -191,7 +222,7 @@ Requires [Bun](https://bun.sh) 1.3.14 for the development commands.
 | --- | --- |
 | `bun run build` | Regenerate `mods/astro-agent/main.js` from `src/astro-agent/` |
 | `bun run check` | Check the generated bundle, boundary lint, and run tests |
-| `bun test tests/astro-agent` | Provider argv, model lists, workspace and folder targets, exact resume, and local instance persistence |
+| `bun test tests/astro-agent` | Provider argv, model lists, workspace and folder targets, names, messages, exact resume, and local instance persistence |
 | `FMC_ROOT=<firstmate-config checkout> bun test tests/contract.test.js` | Drives the real `bin/fm-workflow` and checks the board's columns against its state files (opt-in) |
 
 `mods/astro-board/main.js` is the Herdr view. The logic it uses has no Herdr imports, so

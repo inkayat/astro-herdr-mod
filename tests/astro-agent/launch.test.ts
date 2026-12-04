@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { capabilities, newLaunch, resumeLaunch, type Choices, type Instance } from "../../src/astro-agent/launch";
+import { capabilities, namedRun, newLaunch, resumeLaunch, type Choices, type Instance } from "../../src/astro-agent/launch";
 
 const id = "aa-12345678-8123-4567-8123-123456789abc";
 const target = { space: "sp1", cwd: "/work/it's $sample", machine: null };
@@ -109,4 +109,27 @@ test("saved Claude and Pi sessions resume by exact ID, never by latest or create
   expect(() => resumeLaunch(saved, pi, { ...target, machine: "other" })).toThrow(/resume/i);
   const codex = agent("codex", ["codex", "--no-daemon"]);
   expect(() => resumeLaunch(newLaunch(codex, target, defaults, id).instance, codex, target)).toThrow(/resume/i);
+});
+
+describe("named launches", () => {
+  const args = { space: "sp1", name: "claude", folder: "/work/it's $sample", argv: ["claude", "--model", "sonnet"] };
+
+  test("herdr-core gets the name, space, folder and exact argv as separate arguments", () => {
+    expect(namedRun(args, "reviewer")).toEqual(["run", "--bg", "--json", "--no-parent", "--name", "reviewer", "--cwd", "/work/it's $sample",
+      "--label", "herdr.space=sp1", "--label", "astro-agent=1", "--", "claude", "--model", "sonnet"]);
+    expect(namedRun({ ...args, argv: ["/bin/my-agent"] }, "a.b-c_9")).toContain("/bin/my-agent");
+    expect(namedRun(args, "a".repeat(32))).toContain("a".repeat(32));
+  });
+
+  test("a name herdr-core refuses or reads as a terminal ID never produces a plan", () => {
+    for (const name of ["", "Reviewer", "t7", "t1f", "-x", ".x", "_x", "has space", "a".repeat(33)]) {
+      expect(() => namedRun(args, name)).toThrow(/name/i);
+    }
+  });
+
+  test("a launcher herdr-core would run through a shell is refused rather than named", () => {
+    for (const argv of [["my agent"], ["claude;rm"], ["$(x)"], ["a|b"]]) {
+      expect(() => namedRun({ ...args, argv }, "ok")).toThrow(/shell/i);
+    }
+  });
 });

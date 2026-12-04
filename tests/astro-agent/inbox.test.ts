@@ -147,6 +147,39 @@ test("the command finds its tools through the caller's PATH from the caller's pr
   expect(readFileSync(join(dir, "hc", "jq-calls"), "utf8")).toMatch(/^project-jq\n/);
 });
 
+test("a project's own hc runs in the project with the caller's PATH, so a helper only the project has still works", () => {
+  send("alice", "first");
+  const project = join(dir, "proj:dep");
+  mkdirSync(join(project, "bin"), { recursive: true });
+  // The project's hc is a wrapper that needs a second project program, found by name, and notes where it ran.
+  copyFileSync(join(dir, "hc", "bin", "hc"), join(project, "bin", "hc-real"));
+  writeFileSync(join(project, "bin", "hc"), "#!/bin/sh\npwd -P > \"$FAKE_HC/hc-cwd\"\nexec hc-real \"$@\"\n");
+  for (const file of ["hc", "hc-real"]) chmodSync(join(project, "bin", file), 0o755);
+  const r = Bun.spawnSync(["sh", join(dir, "astro-msg"), "inbox"], { cwd: project,
+    env: { PATH: "bin:/usr/bin:/bin", FAKE_HC: join(dir, "hc"), HC_TERMINAL_ID: "t1" } });
+  expect(r.stderr.toString()).toBe("");
+  expect(r.exitCode).toBe(0);
+  expect(r.stdout.toString()).toMatch(/ person\n$/);
+  expect(readFileSync(join(dir, "hc", "hc-cwd"), "utf8")).toBe(`${realpathSync(project)}\n`);
+});
+
+test("a tool the caller does not have stays missing after the command moves into its own folder", () => {
+  send("alice", "first");
+  const project = join(dir, "missing");
+  mkdirSync(join(project, "bin"), { recursive: true });
+  copyFileSync(join(dir, "hc", "bin", "hc"), join(project, "bin", "hc"));
+  chmodSync(join(project, "bin", "hc"), 0o755);
+  // A program named jq in Astro's own folder, which the caller's PATH does not reach, must not be picked up.
+  writeFileSync(join(dir, "jq"), "#!/bin/sh\ntouch \"$FAKE_HC/astro-folder-jq-ran\"\n");
+  chmodSync(join(dir, "jq"), 0o755);
+  for (const path of ["bin", ""]) {
+    const r = Bun.spawnSync(["/bin/sh", join(dir, "astro-msg"), "inbox"], { cwd: project, env: { PATH: path, FAKE_HC: join(dir, "hc"), HC_TERMINAL_ID: "t1" } });
+    expect(r.exitCode).toBe(1);
+    expect(r.stderr.toString()).toBe("astro-msg: jq is not installed\n");
+  }
+  expect(existsSync(join(dir, "hc", "astro-folder-jq-ran"))).toBe(false);
+});
+
 test("a reused name gets a fresh inbox; a send bound to the earlier agent is refused before queueing", () => {
   send("bob", "for the first bob");
   hold("bob", terminal("t9", "bob", bob2)); hold("t9", terminal("t9", "bob", bob2));

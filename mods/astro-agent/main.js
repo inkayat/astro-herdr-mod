@@ -320,29 +320,28 @@ case $0 in
   */*) here=\${0%/*} ;;
   *) printf 'astro-msg: run it by its path, for example sh ./astro-msg\\n' >&2; exit 1 ;;
 esac
-# Commands are found as the caller would find them. Before the cd below, each tool this command runs is looked up along
-# the caller's PATH, where relative and empty entries mean the caller's folder ($PWD, set by sh), and is then called by
-# the path found. No folder name goes back into PATH, where a colon in it would split it. After the cd, PATH keeps only
-# its absolute entries, for the programs those tools start themselves.
+# Two contexts, and PATH is never changed. hc and jq, the programs this command talks to, run as the caller runs them:
+# in the caller's folder ($PWD, set by sh) with the caller's PATH, so a project's own tools and their helpers work and a
+# tool the caller lacks stays missing. Storage happens in Astro's folder, entered once below. Its file tools are looked
+# up now, along the caller's PATH from the caller's folder, and each is then called by the path found or stays missing.
+caller=$PWD
+in_caller() ( CDPATH= cd -- "$caller" || exit 127; exec "$@" )
+hc() { in_caller hc "$@"; }
+jq() { in_caller jq "$@"; }
+have() ( unset -f "$1"; CDPATH= cd -- "$caller" && command -v "$1" >/dev/null 2>&1 )
+# With PATH unset the shell's own default, which has only absolute folders, applies wherever the command runs.
 if [ -n "\${PATH+set}" ]; then
-  for tool in hc jq sed od tr date mkdir chmod find rm mv cat ls head; do
-    rest="$PATH:"
+  for tool in sed od tr date mkdir chmod find rm mv cat ls head; do
+    found='' rest="$PATH:"
     while [ -n "$rest" ]; do
       entry=\${rest%%:*} rest=\${rest#*:}
-      case $entry in /*) dir=$entry ;; '') dir=$PWD ;; *) dir=$PWD/$entry ;; esac
-      if [ -f "$dir/$tool" ] && [ -x "$dir/$tool" ]; then
-        # Only the fixed tool name is part of the evaluated text; the path found stays in a variable.
-        eval "tool_$tool=\\$dir/$tool; $tool() { \\"\\$tool_$tool\\" \\"\\$@\\"; }"
-        break
-      fi
+      case $entry in /*) dir=$entry ;; '') dir=$caller ;; *) dir=$caller/$entry ;; esac
+      if [ -f "$dir/$tool" ] && [ -x "$dir/$tool" ]; then found=$dir/$tool; break; fi
     done
+    # Only the fixed tool name is part of the evaluated text; a path found stays in a variable.
+    if [ -n "$found" ]; then eval "tool_$tool=\\$found; $tool() { \\"\\$tool_$tool\\" \\"\\$@\\"; }"
+    else eval "$tool() { printf 'astro-msg: $tool: not found\\n' >&2; return 127; }"; fi
   done
-  rest="$PATH:" path=''
-  while [ -n "$rest" ]; do
-    entry=\${rest%%:*} rest=\${rest#*:}
-    case $entry in /*) path="$path\${path:+:}$entry" ;; esac
-  done
-  PATH=$path
 fi
 CDPATH= cd -P -- "\${here:-/}" || exit 1
 root=inbox
@@ -382,7 +381,7 @@ EOF
 }
 
 mybox() {
-  command -v jq >/dev/null 2>&1 || fail "jq is not installed"
+  have jq || fail "jq is not installed"
   is_local "\${HC_TERMINAL_ID:-}" || fail "run this in your Astro Agent's terminal"
   look "$HC_TERMINAL_ID" || fail "cannot look up this terminal"
   is_id "$t_id" || fail "this terminal is not a named Astro Agent"
@@ -436,7 +435,7 @@ send() {
   is_name "$to" || refuse "not an agent name: $to"
   [ -z "$bound" ] || is_id "$expect" || refuse "not an Astro agent id"
   [ -n "$(tr -d '[:space:]' < "$file")" ] || refuse "the message is empty"
-  command -v jq >/dev/null 2>&1 || refuse "jq is not installed"
+  have jq || refuse "jq is not installed"
   look "$to" || refuse "no running agent is named $to"
   [ "$t_state" = live ] || refuse "$to is not running"
   { [ "$t_name" = "$to" ] && is_local "$t_address"; } || refuse "$to is not running here"
@@ -467,7 +466,8 @@ case $command in
   draft)
     mkdir -p "$drafts" && own_drafts && chmod 700 "$drafts" || fail "cannot make Astro's private drafts folder"
     # No timer: each new draft first removes unsent drafts older than a day; until then they stay in this private folder.
-    find "$drafts" -type f -mmin +1440 -exec "\${tool_rm:-rm}" -f {} + 2>/dev/null
+    # find starts rm itself, so it is given the rm found for the caller; with none found, nothing is swept.
+    if [ -n "\${tool_rm-}" ] || [ -z "\${PATH+set}" ]; then find "$drafts" -type f -mmin +1440 -exec "\${tool_rm:-rm}" -f {} + 2>/dev/null; fi
     msg="$(date +%s)-$$-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \\n')"
     is_msg "$msg" || fail "cannot make a draft name"
     # The new draft's path as the caller spelled this folder: the same folder this command now works in.

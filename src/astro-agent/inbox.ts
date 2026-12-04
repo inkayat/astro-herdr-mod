@@ -28,7 +28,12 @@ description: Read, acknowledge and send Astro Agent messages. Use it when you se
 
 ${text}`;
 
-/** Astro's private inbox files: the command people and agents use, and its contract as text and as an Agent Skills plugin. */
+/** For a launcher that can take the contract only as its first turn: a setup turn that teaches it and asks for nothing else. */
+const firstTurn = (text: string) => `Astro setup for this session. This is not a task: Astro started you as a named Astro Agent. Keep the Astro inbox instructions below for the rest of this session. Do not run any command now, and reply only "Astro inbox ready."
+
+${text}`;
+
+/** Astro's private inbox files: the command people and agents use, and its contract as text, as an Agent Skills plugin and as a setup turn. */
 export function inboxFiles(root: string): InboxContract & { script: string; drafts: string; files: [string, string][] } {
   if (/['\n\r]/.test(root)) throw new Error("Astro cannot keep its inbox in an app folder whose path contains a quote or a line break.");
   const script = `${root}/astro-msg`;
@@ -40,7 +45,9 @@ export function inboxFiles(root: string): InboxContract & { script: string; draf
     plugin,
     skill: skillDir,
     contract: text,
+    firstTurn: `${plugin}/first-turn.md`,
     drafts: `${root}/drafts`,
-    files: [[script, command], [`${plugin}/.claude-plugin/plugin.json`, manifest], [`${skillDir}/SKILL.md`, skill(text)]],
+    files: [[script, command], [`${plugin}/.claude-plugin/plugin.json`, manifest], [`${skillDir}/SKILL.md`, skill(text)],
+      [`${plugin}/first-turn.md`, firstTurn(text)]],
   };
 }

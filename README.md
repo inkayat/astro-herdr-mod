@@ -104,11 +104,12 @@ agent at launch differs, through one binding per launcher:
 | Claude Code | `--plugin-dir $HERDR_APP_HOME/astro-agent/astro-inbox`, an Agent Skills plugin with the `astro-inbox` skill | 2.1.336 |
 | Pi | `--skill $HERDR_APP_HOME/astro-agent/astro-inbox/skills/astro-inbox`, the same skill | 1.7.0 |
 | Codex | `-c developer_instructions=<the contract>` for that run. It replaces a `developer_instructions` set in your Codex config for that named agent only. | 0.173.0 |
+| Hermes | `chat --query-file $HERDR_APP_HOME/astro-agent/astro-inbox/first-turn.md`: one visible setup turn at start that carries the same contract and asks only for "Astro inbox ready." Hermes loads skills only from its own folders, so this is the documented per-launch way. | v0.23.6 |
 
-Gemini CLI, Hermes, OpenCode, custom launchers and launchers on other machines
-have no binding and start unnamed; the dialog says so. A new launcher becomes
-nameable by adding one entry, with the version it was verified on, to
-`inboxBindings` in `src/astro-agent/launch.ts`; nothing else changes.
+Gemini CLI, OpenCode, custom launchers and launchers on other machines have no
+binding and start unnamed; the dialog says so. A new launcher becomes nameable
+by adding one entry, with the version it was verified on, to `inboxBindings` in
+`src/astro-agent/launch.ts`; nothing else changes.
 
 **Message an agent** lists the named Astro Agents running on this computer,
 whatever their status. Choose one, write the message and press **Send**: Astro

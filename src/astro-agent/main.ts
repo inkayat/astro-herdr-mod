@@ -212,7 +212,7 @@ export default class AstroAgent extends View {
         }
         const inbox = await this.writeInbox();
         named = namedRun({ ...launch.args, folder: launch.args.folder || home(),
-          argv: [program, ...launch.args.argv.slice(1), ...binding.args(inbox)] }, name, launch.instance.id);
+          argv: binding.extend([program, ...launch.args.argv.slice(1)], inbox) }, name, launch.instance.id);
       }
       await this.checkFiles(agent, target, choices);
       if (this.closed) return;

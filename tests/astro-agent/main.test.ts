@@ -383,6 +383,7 @@ test("a named agent of every bound stock launcher starts its resolved program un
     ["claude", (id: string) => ["--session-id", id.slice(3), "--plugin-dir", "/app/astro-agent/astro-inbox"]],
     ["pi", (id: string) => ["--session-id", id.slice(3), "--skill", "/app/astro-agent/astro-inbox/skills/astro-inbox"]],
     ["codex", () => ["--no-daemon", "-c", `developer_instructions=${JSON.stringify(contract)}`]],
+    ["hermes", () => ["chat", "--query-file", "/app/astro-agent/astro-inbox/first-turn.md"]],
   ] as const) {
     hcCalls = []; stored = null; resolved = { code: 0, stdout: `/opt/bin/${key}\n`, stderr: "" };
     const click = await open();
@@ -398,6 +399,9 @@ test("a named agent of every bound stock launcher starts its resolved program un
   expect(files["/app/astro-agent/astro-inbox/skills/astro-inbox/SKILL.md"]).toContain(contract);
   expect(contract).toContain(`sh '${command}' inbox`);
   expect(JSON.parse(files["/app/astro-agent/astro-inbox/.claude-plugin/plugin.json"]).name).toBe("astro-inbox");
+  // Hermes's one setup turn carries only the shared contract.
+  expect(files["/app/astro-agent/astro-inbox/first-turn.md"]).toContain(contract);
+  expect(files["/app/astro-agent/astro-inbox/first-turn.md"]).toMatch(/^Astro setup for this session/);
 });
 
 test("a named agent in a workspace without a folder starts in the home folder", async () => {
@@ -441,7 +445,7 @@ test("a name a live agent already holds is refused, whether Astro or herdr-core 
 });
 
 test("only launchers with a registered inbox binding, on this computer, can be named; the others still start unnamed", async () => {
-  for (const [space, agent, why] of [[null, "agent:gemini", /no verified inbox binding/], [null, "agent:hermes", /no verified inbox binding/],
+  for (const [space, agent, why] of [[null, "agent:gemini", /no verified inbox binding/], ["space:sp3", "agent:hermes", /this computer/],
     ["space:sp3", "agent:claude", /this computer/]] as const) {
     const click = await open();
     if (space) await click(space);
@@ -452,10 +456,12 @@ test("only launchers with a registered inbox binding, on this computer, can be n
   }
   expect(hcCalls).toEqual([]);
   expect(sent).toEqual([]);
-  const unnamed = await open();
-  await unnamed("agent:gemini");
-  await unnamed("launch");
-  expect(launched()).toEqual([["gemini"]]);
+  for (const key of ["gemini", "hermes", "claude"]) {
+    const unnamed = await open();
+    await unnamed(`agent:${key}`);
+    await unnamed("launch");
+  }
+  expect(launched().map(argv => argv.filter(word => !/^[0-9a-f-]{36}$/.test(word)))).toEqual([["gemini"], ["hermes"], ["claude", "--session-id"]]);
 });
 
 test("a launcher herdr-core cannot run as a program, or that fails to start, is reported and the dialog stays", async () => {

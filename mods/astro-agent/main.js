@@ -158,9 +158,10 @@ function capabilities(agent, machine) {
   };
 }
 var inboxBindings = new Map(Object.entries({
-  claude: { verified: "Claude Code 2.1.336", args: (inbox) => ["--plugin-dir", inbox.plugin] },
-  pi: { verified: "Pi 1.7.0", args: (inbox) => ["--skill", inbox.skill] },
-  codex: { verified: "Codex 0.173.0", args: (inbox) => ["-c", `developer_instructions=${JSON.stringify(inbox.contract)}`] }
+  claude: { verified: "Claude Code 2.1.336", extend: (argv, inbox) => [...argv, "--plugin-dir", inbox.plugin] },
+  pi: { verified: "Pi 1.7.0", extend: (argv, inbox) => [...argv, "--skill", inbox.skill] },
+  codex: { verified: "Codex 0.173.0", extend: (argv, inbox) => [...argv, "-c", `developer_instructions=${JSON.stringify(inbox.contract)}`] },
+  hermes: { verified: "Hermes v0.23.6", extend: (argv, inbox) => [...argv[1] === "chat" ? argv : [argv[0], "chat", ...argv.slice(1)], "--query-file", inbox.firstTurn] }
 }));
 function inboxBinding(agent, machine) {
   const binding = inboxBindings.get(agent.key);
@@ -500,6 +501,9 @@ description: Read, acknowledge and send Astro Agent messages. Use it when you se
 ---
 
 ${text}`;
+var firstTurn = (text) => `Astro setup for this session. This is not a task: Astro started you as a named Astro Agent. Keep the Astro inbox instructions below for the rest of this session. Do not run any command now, and reply only "Astro inbox ready."
+
+${text}`;
 function inboxFiles(root) {
   if (/['\n\r]/.test(root))
     throw new Error("Astro cannot keep its inbox in an app folder whose path contains a quote or a line break.");
@@ -512,8 +516,14 @@ function inboxFiles(root) {
     plugin,
     skill: skillDir,
     contract: text,
+    firstTurn: `${plugin}/first-turn.md`,
     drafts: `${root}/drafts`,
-    files: [[script, astro_msg_default], [`${plugin}/.claude-plugin/plugin.json`, manifest], [`${skillDir}/SKILL.md`, skill(text)]]
+    files: [
+      [script, astro_msg_default],
+      [`${plugin}/.claude-plugin/plugin.json`, manifest],
+      [`${skillDir}/SKILL.md`, skill(text)],
+      [`${plugin}/first-turn.md`, firstTurn(text)]
+    ]
   };
 }
 
@@ -797,7 +807,7 @@ class AstroAgent extends View {
         named = namedRun({
           ...launch.args,
           folder: launch.args.folder || home(),
-          argv: [program, ...launch.args.argv.slice(1), ...binding.args(inbox)]
+          argv: binding.extend([program, ...launch.args.argv.slice(1)], inbox)
         }, name, launch.instance.id);
       }
       await this.checkFiles(agent, target, choices);

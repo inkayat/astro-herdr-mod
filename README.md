@@ -48,6 +48,23 @@ Astro sends to the exact agent you chose, not to whatever holds the name later.
 It refuses an agent that stopped, is `blocked`, or reports no agent status, so
 text never goes to a plain shell.
 
+To message from the chat you are in, choose **Message an Astro Agent from this
+chat** in the palette. It opens the same composer as a pane below the focused
+chat (Herdr's `pane.split` with a mod), so it stays beside that conversation
+until you close it like any pane (`pane.close`, Cmd-Shift-W by default on
+macOS). The composer is a separate field: nothing you type in the chat itself
+is read or forwarded, and Astro never types into that chat. To open it with a
+key while a terminal has focus, add this to
+the `terminal` section of your `keys.json` (`ctrl-shift-m` outside macOS):
+
+```json
+"cmd-shift-m": { "command": "pane.split", "args": { "direction": "down", "mod": "astro-agent", "props": { "mode": "message" } } }
+```
+
+There is no `@name` typed into the chat. Herdr's mod API cannot see or
+intercept what you type into an agent's conversation, so an `@name` there goes
+to that agent like any other text.
+
 An Astro Agent messages another one with herdr-core's own command, run from
 its terminal: `hc send <name> "<text>"`. `hc ls --label astro-agent=1` lists
 the named ones. Ask an agent to do this, for example: *"Ask reviewer to check

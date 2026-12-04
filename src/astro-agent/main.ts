@@ -39,6 +39,8 @@ export default class AstroAgent extends View {
   private mode: "new" | "resume" | "message" = "new";
   private busy = false;
   private closed = false;
+  /** Opened by `pane.split {mod, props: {mode: "message"}}` beside a chat: only the composer; the pane's own header closes it. */
+  private docked = false;
   private loadingError = "";
   private storeError = "";
   private actionError = "";
@@ -51,6 +53,8 @@ export default class AstroAgent extends View {
     this.agentName = InputState.new({ placeholder: "e.g. reviewer" });
     this.messageText = InputState.new({ placeholder: "Message text" });
     this.messageText.on("submit", (_, cx) => this.send(cx));
+    this.docked = props()?.mode === "message";
+    if (this.docked) this.mode = "message";
     if (checking()) return;
     const store = this.store = registry(appHome(), readTextFile, writeTextFile);
     const space = spaces().find(space => space.active);
@@ -306,18 +310,18 @@ export default class AstroAgent extends View {
     const mode = this.mode;
     return v_flex().id("astro-agent").size_full().p(16).gap(10).bg(t.popover).text_color(t.foreground).text_size(13)
       .track_focus(this.handle).role("dialog").accessibility_label("Astro Agent")
-      .child(div().font_semibold().text_size(17).child("Astro Agent"))
-      .child(h_flex().flex_wrap().gap(5).children((["new", "resume", "message"] as const).map(next =>
+      .child(div().font_semibold().text_size(17).child(this.docked ? "Message an Astro Agent" : "Astro Agent"))
+      .when(!this.docked, el => el.child(h_flex().flex_wrap().gap(5).children((["new", "resume", "message"] as const).map(next =>
         button(t, `mode:${next}`, next === "new" ? "New agent" : next === "resume" ? "Saved conversations" : "Message an agent", cx => {
           this.mode = next; this.actionError = ""; this.sentNote = ""; cx.notify();
-        }, { disabled: this.busy, selected: mode === next }))))
+        }, { disabled: this.busy, selected: mode === next })))))
       .child(v_flex().id("astro-agent-fields").flex_1().min_h(0).overflow_y_scrollbar().pb(5).gap(12)
         .when(mode === "message", el => el.child(this.messageView(t)))
         .when(mode !== "message", el => el.child(this.placeView(t, target)))
         .when(mode !== "message" && target, el => el.child(mode === "new" ? this.newView(t, target!) : this.savedView(t, target!))))
       .when(this.actionError, el => el.child(div().text_color(t.blocked).child(this.actionError)))
       .child(h_flex().gap(8).justify_end()
-        .child(button(t, "cancel", "Close", () => this.dismiss()))
+        .when(!this.docked, el => el.child(button(t, "cancel", "Close", () => this.dismiss())))
         .when(mode === "new" && target, el => el.child(button(t, "launch", this.busy ? "Please wait…" : "Launch agent",
           cx => { if (agent) this.launch(agent, cx); }, { primary: true, disabled: !agent || this.busy })))
         .when(mode === "message", el => el.child(button(t, "send", this.busy ? "Sending…" : "Send",

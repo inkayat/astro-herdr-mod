@@ -23,6 +23,7 @@ type Peer = { address: string; name: string | null; labels: Record<string, strin
 let hcCalls: string[][] = [];
 let hcResult = { code: 0, stdout: "", stderr: "" };
 let peers: Peer[] = [];
+let modProps: Record<string, string> | null = null;
 const peer = (address: string, name: string | null, status: string | null = "idle", state = "live", labels: Record<string, string> | null = { "astro-agent": "1" }) =>
   ({ address, name, labels, state, status });
 const launched = () => sent.map(args => args.argv);
@@ -79,7 +80,7 @@ mock.module("herdr", () => ({
   machines: () => machineLayouts,
   pickFiles: async () => [rolePath],
   pickFolder: async () => folderPath,
-  props: () => null,
+  props: () => modProps,
   readTextFile: (_: string) => {
     if (failing === "read") throw new Error("denied /private/secret");
     return Promise.resolve(stored);
@@ -122,7 +123,7 @@ async function open() {
 
 beforeEach(() => {
   inputs = {}; sent = []; checkedOn = []; writes = 0; stored = null; rolePath = ""; folderPath = null; failing = ""; pending = [];
-  hcCalls = []; hcResult = { code: 0, stdout: "", stderr: "" }; peers = [];
+  hcCalls = []; hcResult = { code: 0, stdout: "", stderr: "" }; peers = []; modProps = null;
   focus = null; activeSpace = "sp1"; heldChecks = null;
   machineLayouts = [{ name: null, layout: "ready" }, { name: "box", layout: "ready" }, { name: "down", layout: "unavailable" }];
 });
@@ -453,4 +454,20 @@ test("an empty message is not sent, and a refusal from herdr-core is shown, not 
   await click("send");
   expect(texts.join("\n")).toMatch(/t1 is working, not idle/);
   expect(texts).not.toContain("Sent to alice.");
+});
+
+test("docked beside a chat, the composer opens ready and leaves that chat's input alone", async () => {
+  modProps = { overlay: "o1" };
+  await open();
+  expect(clicks.has("cancel")).toBe(true);
+  modProps = { mode: "message" };
+  focus = { space: "sp1", cwd: "/project" };
+  peers = [peer("t1", "alice"), peer("t6", "bob")];
+  const click = await open();
+  expect(clicks.has("cancel") || clicks.has("mode:new")).toBe(false);
+  await click("to:t6");
+  inputs["Message text"].set_value("please review");
+  await click("send");
+  expect(hcCalls).toEqual([["send", "--json", "--if", "idle", "--", "t6", "please review"]]);
+  expect(sent).toEqual([]);
 });

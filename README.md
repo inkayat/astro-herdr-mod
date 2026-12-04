@@ -60,9 +60,14 @@ One command does the queueing for people and agents:
 The message travels as data, never as a command argument or shell text:
 `astro-msg draft` names a new file in the private `drafts` folder, the sender
 writes the message into it, and `astro-msg send --draft <that file> <name>`
-queues it and removes the draft. A draft that is never sent is removed a day
-later. The command reads herdr-core's terminal records with `jq` and checks
-the whole record: the name, a local address, a live state and the agent id.
+queues it and removes the draft, whether or not it was queued. A draft that
+never reaches `send` (for example when Astro could not start it) stays in
+`$HERDR_APP_HOME/astro-agent/drafts` until a later `astro-msg draft` removes
+drafts older than a day; nothing runs on a timer. You can delete files in that
+folder yourself. `send --id <agent id>` binds the message to that agent; an
+empty id is refused. The command reads herdr-core's terminal records with `jq`
+and checks the whole record: the name, a local address, a live state and the
+agent id.
 
 `send` answers with one of three receipts. `refused: <why>` means nothing was
 queued. `queued <id> for <name>` means the message is in the inbox; a second

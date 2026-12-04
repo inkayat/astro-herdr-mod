@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -152,6 +152,28 @@ test("only a draft Astro handed out is read, and identifiers must be whole token
   }
   expect(files(alice, "queued")).toEqual([msg]);
   expect(run(["send", "--id", `${bob}\n${alice}`, "--draft", draft, "--", "bob"]).out).toMatch(/^refused: /);
+});
+
+test("an explicit but empty agent id is refused, not treated as a send by name", () => {
+  const draft = run(["draft"]).out.trim();
+  writeFileSync(draft, "bound to an agent");
+  const r = run(["send", "--id", "", "--draft", draft, "--", "bob"]);
+  expect(r.code).toBe(2);
+  expect(r.out).toBe("refused: not an Astro agent id\n");
+  expect(existsSync(draft)).toBe(false);
+  expect(existsSync(join(dir, "inbox"))).toBe(false);
+});
+
+test("a draft named through another spelling of the same private folder is accepted", () => {
+  // An app home given with a trailing slash, or through a symlinked parent such as macOS's /var, names the same folder.
+  for (const spell of [(path: string) => path.replace("/drafts/", "//drafts/"), (path: string) => `${realpathSync(join(dir, "drafts"))}/${path.split("/").pop()}`]) {
+    const draft = spell(run(["draft"]).out.trim());
+    writeFileSync(draft, "same folder");
+    const r = run(["send", "--draft", draft, "--", "bob"]);
+    expect(r.out).toMatch(/^queued \S+ for bob\n/);
+    expect(existsSync(draft)).toBe(false);
+  }
+  expect(files(bob, "queued").length).toBe(2);
 });
 
 test("a receiver reads its own queued messages oldest first and acknowledges them, which moves them to acked", () => {

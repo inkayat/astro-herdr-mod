@@ -76,31 +76,34 @@ notify() { # <address> <agent id> <name>
 }
 
 send() {
-  expect='' draft=''
+  bound='' expect='' draft=''
   while [ $# -gt 0 ]; do
     case $1 in
-      --id) [ $# -ge 2 ] || refuse "--id needs a value"; expect=$2; shift 2 ;;
+      # Given --id binds the send to that agent, even when its value is empty (then refused below).
+      --id) [ $# -ge 2 ] || refuse "--id needs a value"; bound=1 expect=$2; shift 2 ;;
       --draft) [ $# -ge 2 ] || refuse "--draft needs a value"; draft=$2; shift 2 ;;
       --) shift; break ;;
       -*) refuse "unknown option $1" ;;
       *) break ;;
     esac
   done
-  # Only a file `draft` handed out: its directory and name are Astro's own, so no other file is read. It is removed on every outcome.
+  # Only a file directly in Astro's private drafts folder, however that folder's path is spelled. It is removed on every outcome.
   name=${draft##*/}
-  { is_msg "$name" && [ "$draft" = "$drafts/$name" ] && [ -f "$draft" ] && [ ! -h "$draft" ]; } || refuse "write the message into a file from astro-msg draft"
+  folder=$(CDPATH= cd -- "$drafts" 2>/dev/null && pwd -P) || folder=''
+  given=$(CDPATH= cd -- "${draft%/*}" 2>/dev/null && pwd -P) || given=''
+  { is_msg "$name" && [ -n "$folder" ] && [ "$given" = "$folder" ] && [ -f "$draft" ] && [ ! -h "$draft" ]; } || refuse "write the message into a file from astro-msg draft"
   trap 'rm -f "$draft"' EXIT
   [ $# -eq 1 ] || refuse "usage: astro-msg send [--id <agent id>] --draft <path> <agent name>"
   to=$1
   is_name "$to" || refuse "not an agent name: $to"
-  [ -z "$expect" ] || is_id "$expect" || refuse "not an Astro agent id"
+  [ -z "$bound" ] || is_id "$expect" || refuse "not an Astro agent id"
   [ -n "$(tr -d '[:space:]' < "$draft")" ] || refuse "the message is empty"
   command -v jq >/dev/null 2>&1 || refuse "jq is not installed"
   look "$to" || refuse "no running agent is named $to"
   [ "$t_state" = live ] || refuse "$to is not running"
   { [ "$t_name" = "$to" ] && is_local "$t_address"; } || refuse "$to is not running here"
   is_id "$t_id" || refuse "$to is not a named Astro Agent"
-  [ -z "$expect" ] || [ "$t_id" = "$expect" ] || refuse "the name $to now belongs to a different agent; choose it again"
+  [ -z "$bound" ] || [ "$t_id" = "$expect" ] || refuse "the name $to now belongs to a different agent; choose it again"
   id=$t_id address=$t_address
   # The sender is who ran this: a person (no terminal), else the agent in this terminal. It is not authenticated.
   from=person
@@ -125,7 +128,7 @@ command=$1; shift
 case $command in
   draft)
     mkdir -p "$drafts" && chmod 700 "$drafts" || fail "cannot create $drafts"
-    # A draft that was never sent is removed a day later.
+    # No timer: each new draft first removes unsent drafts older than a day; until then they stay in this private folder.
     find "$drafts" -type f -mmin +1440 -exec rm -f {} + 2>/dev/null
     msg="$(date +%s)-$$-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
     is_msg "$msg" || fail "cannot make a draft name"

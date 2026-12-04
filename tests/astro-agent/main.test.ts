@@ -27,6 +27,7 @@ let hcResult = { code: 0, stdout: "", stderr: "" };
 let resolved = { code: 0, stdout: "/opt/bin/claude\n", stderr: "" };
 let delivery = { code: 0, stdout: "queued 1796400000-1-0a0b0c0d for alice\nnotified alice\n", stderr: "" };
 let drafts = 0;
+let appHomeDir = "/app";
 let files: Record<string, string> = {};
 let peers: Peer[] = [];
 let modProps: Record<string, string> | null = null;
@@ -82,7 +83,7 @@ mock.module("fs/promises", () => ({
 }));
 const space = (id: string, folder: string, machine: string | null) => ({ id, name: `${id} name`, folder, machine, active: id === activeSpace, tabs: [] });
 mock.module("herdr", () => ({
-  appHome: () => "/app",
+  appHome: () => appHomeDir,
   checking: () => false,
   closeOverlay(id: string) { overlaysClosed.push(id); },
   focused: () => focus,
@@ -156,7 +157,7 @@ beforeEach(() => {
   inputs = {}; sent = []; checkedOn = []; writes = 0; stored = null; rolePath = ""; folderPath = null; failing = ""; pending = [];
   hcCalls = []; hcResult = { code: 0, stdout: "", stderr: "" }; peers = []; modProps = null; files = {};
   resolved = { code: 0, stdout: "/opt/bin/claude\n", stderr: "" };
-  delivery = { code: 0, stdout: "queued 1796400000-1-0a0b0c0d for alice\nnotified alice\n", stderr: "" }; drafts = 0;
+  delivery = { code: 0, stdout: "queued 1796400000-1-0a0b0c0d for alice\nnotified alice\n", stderr: "" }; drafts = 0; appHomeDir = "/app";
   commands = []; overlaysClosed = []; execTimeouts = []; execFailure = null;
   focus = null; activeSpace = "sp1"; heldChecks = null;
   machineLayouts = [{ name: null, layout: "ready" }, { name: "box", layout: "ready" }, { name: "down", layout: "unavailable" }];
@@ -547,6 +548,21 @@ test("a recipient that is gone or renamed, or an empty message, sends nothing", 
   inputs["Message text"].set_value("   ");
   await click("send");
   expect(hcCalls).toEqual([]);
+});
+
+test("an app home given with a trailing slash still sends through a private draft", async () => {
+  appHomeDir = "/app/";
+  peers = [peer("t1", "alice")];
+  const click = await open();
+  await click("mode:message");
+  await click("to:t1");
+  inputs["Message text"].set_value("hello");
+  await click("send");
+  expect(texts).toContain("Queued for alice and notified.");
+  const send = hcCalls.find(args => args.includes("send"))!;
+  const draft = send[send.indexOf("--draft") + 1];
+  expect(draft.split("/").pop()).toBe(draftPath(1).split("/").pop());
+  expect(files[draft]).toBe("hello");
 });
 
 test("docked beside a chat, the composer opens ready, leaves out exactly that chat, and types nowhere else", async () => {

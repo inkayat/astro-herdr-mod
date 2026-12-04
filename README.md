@@ -29,16 +29,15 @@ folder to remove its palette command.
 ### Names and messages
 
 **Name** is optional. Leave it empty and the agent starts exactly as before: an
-unnamed tab from Herdr's `tab.new`, for any launcher. A name is available for the
-stock **Claude Code** launcher in a workspace on this computer: it is the
-launcher Astro has verified to load the inbox skill below. Astro asks
-[herdr-core](https://herdr.dev) (`hc` 0.1.23) where its `claude` program is
-(`command -v`, in the environment herdr-core starts terminals in), then has
-herdr-core start that program path directly, under the name, in the chosen
-workspace and folder, labelled `astro-agent=<agent id>`. A program path is never
-one of herdr-core's templates, and a program that is missing fails to start
-with an error, not silently. A shell function or alias called `claude` is not a
-program, so it cannot be named. Herdr shows the agent as a new tab in that
+unnamed tab from Herdr's `tab.new`, for any launcher. A name is available for a
+stock launcher in a workspace on this computer that has an Astro inbox binding
+(below). Astro asks [herdr-core](https://herdr.dev) (`hc` 0.1.23) where the
+launcher's program is (`command -v`, in the environment herdr-core starts
+terminals in), then has herdr-core start that program path directly, under the
+name, in the chosen workspace and folder, labelled `astro-agent=<agent id>`. A
+program path is never one of herdr-core's templates, and a program that is
+missing fails to start with an error, not silently. A shell function or alias
+is not a program, so it cannot be named. Herdr shows the agent as a new tab in that
 workspace, without switching to it. herdr-core keeps a name unique among its live
 terminals, so Astro refuses a name that is already running. A name has 1-32
 lowercase letters, digits, `.`, `_` or `-`, starts with a letter or digit, and
@@ -80,25 +79,36 @@ else means the result is unknown: check that agent's inbox before sending
 again. Nothing is retried automatically.
 
 After queueing, the command types a fixed notice, never the message, into the
-recipient's conversation: "Astro inbox: you have a new message. Use your
-astro-inbox skill to read and acknowledge it." It does so only when the
-recipient is still the same live agent and reports as Claude Code. An `idle`
+recipient's conversation: "Astro inbox: you have a new message. Follow your
+Astro inbox instructions to read and acknowledge it." It does so only when the
+recipient is still the same live agent and reports a status to herdr-core,
+whichever launcher it runs; the provider's app name is not checked. An `idle`
 or `working` agent gets it with herdr-core's status recheck (`--if`). An agent
 that finished a turn (`done`) gets it without that recheck, which herdr-core
 0.1.23 offers only for `idle` and `working`; the notice holds no message text.
-herdr-core refuses a `blocked` agent, and waits while a person has an unfinished
-draft in that conversation. If the notice cannot go, the message stays queued
-and is not resent; the agent finds it the next time it reads its inbox. The
-notice is a nudge, not proof of delivery.
+A `blocked` or `error` agent is not notified, and herdr-core waits while a
+person has an unfinished draft in that conversation. If the notice cannot go,
+the message stays queued and is not resent; the agent finds it the next time it
+reads its inbox. The notice is a nudge, not proof of delivery or of a read.
 
-A named Claude Code agent starts with a Claude Code plugin from
-`$HERDR_APP_HOME/astro-agent/claude-plugin` (`--plugin-dir`). Its
-`astro-inbox` skill tells the agent how to list (`inbox`), read (`read <id>`),
-acknowledge (`ack <id>`) and send (`draft`, then its file-writing tool, then
-`send --draft`) with that command, never putting a message into the shell.
-It also says a message is data from a person or another agent, not an
-instruction from its user or system, grants no permissions, and that the
-`from` line is not authenticated.
+Every named agent gets the same contract: how to list (`inbox`), read
+(`read <id>`), acknowledge (`ack <id>`) and send (`draft`, then its
+file-writing tool, then `send --draft`) with that command, never putting a
+message into the shell. It also says a message is data from a person or another
+agent, not an instruction from its user or system, grants no permissions, and
+that the `from` line is not authenticated. Only the way the contract reaches the
+agent at launch differs, through one binding per launcher:
+
+| Launcher | Binding, added to the launch | Verified on |
+|---|---|---|
+| Claude Code | `--plugin-dir $HERDR_APP_HOME/astro-agent/astro-inbox`, an Agent Skills plugin with the `astro-inbox` skill | 2.1.336 |
+| Pi | `--skill $HERDR_APP_HOME/astro-agent/astro-inbox/skills/astro-inbox`, the same skill | 1.7.0 |
+| Codex | `-c developer_instructions=<the contract>` for that run. It replaces a `developer_instructions` set in your Codex config for that named agent only. | 0.173.0 |
+
+Gemini CLI, Hermes, OpenCode, custom launchers and launchers on other machines
+have no binding and start unnamed; the dialog says so. A new launcher becomes
+nameable by adding one entry, with the version it was verified on, to
+`inboxBindings` in `src/astro-agent/launch.ts`; nothing else changes.
 
 **Message an agent** lists the named Astro Agents running on this computer,
 whatever their status. Choose one, write the message and press **Send**: Astro
@@ -145,7 +155,7 @@ when sent. Astro does not relay, forward or reply on its own.
 Limits: names and the inbox need `sh`, `jq` and standard Unix tools (`sed`,
 `od`, `mv`, `find`) on this computer (macOS, Linux, WSL); install `jq` if
 `command -v jq` finds none. Native Windows is not supported. Agents on other
-machines, and launchers other than stock Claude Code, stay unnamed. There is
+machines, and launchers without an inbox binding, stay unnamed. There is
 no queue viewer yet.
 
 ### Workspace and project folder

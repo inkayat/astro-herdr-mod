@@ -8,7 +8,7 @@ import { join } from "node:path";
 const alice = "aa-11111111-1111-4111-8111-111111111111";
 const bob = "aa-22222222-2222-4222-8222-222222222222";
 const bob2 = "aa-33333333-3333-4333-8333-333333333333";
-const notice = "Astro inbox: you have a new message. Use your astro-inbox skill to read and acknowledge it.";
+const notice = "Astro inbox: you have a new message. Follow your Astro inbox instructions to read and acknowledge it.";
 let dir = "";
 
 type Status = { app: string; state: string; msg?: string } | null;
@@ -90,7 +90,7 @@ test("after queueing, a recipient that cannot take a notice, or a notice herdr-c
   for (const [status, failure, code, said] of [
     [{ app: "claude-code", state: "blocked" }, "", 10, /^not notified: bob is blocked$/m],
     [null, "", 10, /^not notified: bob is not reporting a status$/m],
-    [{ app: "pi", state: "idle" }, "", 10, /^not notified: bob does not report as Claude Code$/m],
+    [{ app: "pi", state: "error" }, "", 10, /^not notified: bob is error$/m],
     [{ app: "claude-code", state: "working" }, '{"error":{"kind":"blocked","message":"t2 is blocked (permission)"}}', 10, /^not notified: t2 is blocked/m],
     [{ app: "claude-code", state: "working" }, "connection reset", 11, /^notice unconfirmed: connection reset$/m],
   ] as const) {
@@ -105,6 +105,32 @@ test("after queueing, a recipient that cannot take a notice, or a notice herdr-c
     expect(calls().filter(call => call[0] === "send").length).toBe(failure ? 1 : 0);
   }
   expect(files(bob, "queued").length).toBe(5);
+});
+
+test("every launcher's agent gets the same notice, gated only by herdr-core's own status words, never by its app name", () => {
+  for (const app of ["claude-code", "pi", "codex", "hermes", "a-future-launcher"]) {
+    for (const [state, guard] of [["idle", ["--if", "idle"]], ["working", ["--if", "working"]], ["done", []]] as const) {
+      rmSync(join(dir, "hc", "calls"), { force: true });
+      hold("t2", terminal("t2", "bob", bob, { app, state }));
+      const r = send("bob", `for ${app}`);
+      expect(r.code).toBe(0);
+      expect(r.out).toMatch(/\nnotified bob\n$/);
+      expect(calls().filter(call => call[0] === "send")).toEqual([["send", "--json", ...guard, "--", "t2", notice]]);
+    }
+  }
+});
+
+test("the command finds hc through the caller's PATH, relative entries included, after it moves into its own folder", () => {
+  // A PATH entry such as `hc/bin` is relative to the caller's folder, not to Astro's.
+  send("alice", "first");
+  for (const path of ["hc/bin:/usr/bin:/bin", ":/usr/bin:/bin"]) {
+    if (path.startsWith(":")) copyFileSync(join(dir, "hc", "bin", "hc"), join(dir, "hc", "hc"));
+    const r = Bun.spawnSync(["sh", join(dir, "astro-msg"), "inbox"], { cwd: path.startsWith(":") ? join(dir, "hc") : dir,
+      env: { PATH: path, FAKE_HC: join(dir, "hc"), HC_TERMINAL_ID: "t1" } });
+    expect(r.stderr.toString()).toBe("");
+    expect(r.exitCode).toBe(0);
+    expect(r.stdout.toString()).toMatch(/ person\n$/);
+  }
 });
 
 test("a reused name gets a fresh inbox; a send bound to the earlier agent is refused before queueing", () => {

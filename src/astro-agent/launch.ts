@@ -137,6 +137,32 @@ export function capabilities(agent: Launcher, machine: string | null): Capabilit
     conversation: "Astro cannot verify conversation resume for this launcher." };
 }
 
+/** What a launch binding gets: Astro's inbox contract as text, and as a skill folder inside an Agent Skills plugin. */
+export interface InboxContract { plugin: string; skill: string; contract: string }
+/**
+ * How a stock launcher is told Astro's inbox contract when it starts: the only per-provider part of naming. Storage,
+ * commands, notices and receipts are the same for every launcher. A future launcher becomes nameable by adding one
+ * entry here, with the version its documented interface was verified on; launchers without one start unnamed.
+ */
+interface InboxBinding { verified: string; args: (inbox: InboxContract) => string[] }
+const inboxBindings = new Map<string, InboxBinding>(Object.entries({
+  // https://code.claude.com/docs/en/plugins-reference: --plugin-dir loads a plugin, and with it the skill, for this session.
+  claude: { verified: "Claude Code 2.1.336", args: inbox => ["--plugin-dir", inbox.plugin] },
+  // `pi --help` 1.7.0: --skill <path> loads a skill file or directory.
+  pi: { verified: "Pi 1.7.0", args: inbox => ["--skill", inbox.skill] },
+  // codex-rs config.schema.json at rust-v0.173.0: developer_instructions is inserted as a developer message; -c sets it for this run.
+  codex: { verified: "Codex 0.173.0", args: inbox => ["-c", `developer_instructions=${JSON.stringify(inbox.contract)}`] },
+} satisfies Record<string, InboxBinding>));
+
+/** The binding of a stock launcher on this computer, or null: custom and remote launchers are never trusted to load it. */
+export function inboxBinding(agent: Launcher, machine: string | null) {
+  const binding = inboxBindings.get(agent.key);
+  return binding && machine === null && !capabilities(agent, null).reason ? binding : null;
+}
+
+/** The launcher versions whose binding was verified, for the dialog to name. */
+export const boundLaunchers = () => [...inboxBindings.values()].map(binding => binding.verified);
+
 export const skillLimit = 8;
 export const validId = (id: string) => /^aa-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id);
 function absolutePath(path: string) {

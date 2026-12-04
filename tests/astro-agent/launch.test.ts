@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { capabilities, namedRun, newLaunch, resumeLaunch, type Choices, type Instance } from "../../src/astro-agent/launch";
+import { capabilities, inboxBinding, namedRun, newLaunch, resumeLaunch, type Choices, type Instance } from "../../src/astro-agent/launch";
 
 const id = "aa-12345678-8123-4567-8123-123456789abc";
 const target = { space: "sp1", cwd: "/work/it's $sample", machine: null };
@@ -132,4 +132,14 @@ describe("named launches", () => {
     }
     expect(() => namedRun(args, "ok", "aa-1")).toThrow(/identity/);
   });
+});
+
+test("only a stock launcher with a registered inbox binding, on this computer, can be named", () => {
+  const inbox = { plugin: "/a/astro-inbox", skill: "/a/astro-inbox/skills/astro-inbox", contract: "the contract" };
+  expect(inboxBinding(stock("claude"), null)?.args(inbox)).toEqual(["--plugin-dir", "/a/astro-inbox"]);
+  expect(inboxBinding(stock("pi"), null)?.args(inbox)).toEqual(["--skill", "/a/astro-inbox/skills/astro-inbox"]);
+  expect(inboxBinding(stock("codex"), null)?.args(inbox)).toEqual(["-c", 'developer_instructions="the contract"']);
+  for (const key of ["hermes", "gemini", "opencode", "a-future-launcher", "toString", "__proto__"]) expect(inboxBinding(stock(key), null)).toBeNull();
+  expect(inboxBinding(agent("claude", ["claude", "--dangerously-skip-permissions"]), null)).toBeNull();
+  expect(inboxBinding(stock("claude"), "box")).toBeNull();
 });

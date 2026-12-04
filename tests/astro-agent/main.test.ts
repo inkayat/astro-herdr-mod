@@ -1,6 +1,7 @@
 import { beforeEach, expect, mock, test } from "bun:test";
 import * as fs from "node:fs/promises";
 import { readFileSync } from "node:fs";
+import { inboxFiles } from "../../src/astro-agent/inbox";
 
 type Click = (event: unknown, cx: unknown) => void;
 type Sent = { space: string; name: string; folder: string; argv: string[] };
@@ -376,19 +377,27 @@ test("only the newest launcher check decides what the dialog shows", async () =>
   expect([...clicks.keys()].filter(id => id.startsWith("agent:"))).toEqual(["agent:gemini"]);
 });
 
-test("a named Claude Code agent starts its resolved program under its name and identity, with the Astro inbox skill", async () => {
-  const click = await open();
-  await click("agent:claude");
-  inputs["e.g. reviewer"].set_value(" reviewer ");
-  await click("launch");
-  const [{ id }] = JSON.parse(stored!).instances;
-  expect(hcCalls).toEqual([resolveCall, ["run", "--bg", "--json", "--no-parent", "--name", "reviewer", "--cwd", "/project",
-    "--label", "herdr.space=sp1", "--label", `astro-agent=${id}`,
-    "--", "/opt/bin/claude", "--session-id", id.slice(3), "--plugin-dir", "/app/astro-agent/claude-plugin"]]);
+test("a named agent of every bound stock launcher starts its resolved program under its name and identity, with Astro's inbox contract", async () => {
+  const contract = inboxFiles("/app/astro-agent").contract;
+  for (const [key, bound] of [
+    ["claude", (id: string) => ["--session-id", id.slice(3), "--plugin-dir", "/app/astro-agent/astro-inbox"]],
+    ["pi", (id: string) => ["--session-id", id.slice(3), "--skill", "/app/astro-agent/astro-inbox/skills/astro-inbox"]],
+    ["codex", () => ["--no-daemon", "-c", `developer_instructions=${JSON.stringify(contract)}`]],
+  ] as const) {
+    hcCalls = []; stored = null; resolved = { code: 0, stdout: `/opt/bin/${key}\n`, stderr: "" };
+    const click = await open();
+    await click(`agent:${key}`);
+    inputs["e.g. reviewer"].set_value(" reviewer ");
+    await click("launch");
+    const id = hcCalls[1][hcCalls[1].indexOf("--label", 9) + 1].slice("astro-agent=".length);
+    expect(hcCalls).toEqual([["exec", "--", "sh", "-c", 'command -v -- "$1"', "astro", key], ["run", "--bg", "--json", "--no-parent",
+      "--name", "reviewer", "--cwd", "/project", "--label", "herdr.space=sp1", "--label", `astro-agent=${id}`, "--", `/opt/bin/${key}`, ...bound(id)]]);
+  }
   expect(sent).toEqual([]);
   expect(files[command]).toBe(readFileSync(new URL("../../src/astro-agent/astro-msg.sh", import.meta.url), "utf8"));
-  expect(files["/app/astro-agent/claude-plugin/skills/astro-inbox/SKILL.md"]).toContain(`sh '${command}' inbox`);
-  expect(JSON.parse(files["/app/astro-agent/claude-plugin/.claude-plugin/plugin.json"]).name).toBe("astro-inbox");
+  expect(files["/app/astro-agent/astro-inbox/skills/astro-inbox/SKILL.md"]).toContain(contract);
+  expect(contract).toContain(`sh '${command}' inbox`);
+  expect(JSON.parse(files["/app/astro-agent/astro-inbox/.claude-plugin/plugin.json"]).name).toBe("astro-inbox");
 });
 
 test("a named agent in a workspace without a folder starts in the home folder", async () => {
@@ -431,8 +440,9 @@ test("a name a live agent already holds is refused, whether Astro or herdr-core 
   expect(texts.join("\n")).toMatch(/already named "reviewer"/);
 });
 
-test("only stock Claude Code on this computer can be named; other launchers still start unnamed", async () => {
-  for (const [space, agent, why] of [[null, "agent:gemini", /Claude Code/], ["space:sp3", "agent:gemini", /this computer/]] as const) {
+test("only launchers with a registered inbox binding, on this computer, can be named; the others still start unnamed", async () => {
+  for (const [space, agent, why] of [[null, "agent:gemini", /no verified inbox binding/], [null, "agent:hermes", /no verified inbox binding/],
+    ["space:sp3", "agent:claude", /this computer/]] as const) {
     const click = await open();
     if (space) await click(space);
     await click(agent);

@@ -5,7 +5,7 @@ import { InputState, h_flex, v_flex } from "gpui-base";
 import { appHome, checking, closeOverlay, exec, focused, home, knownAgents, machines, pickFiles, pickFolder, props, readTextFile, run, spaces, terminals, theme, writeTextFile, type SpaceInfo } from "herdr";
 import { button, field, form, input, note, type Theme } from "./form";
 import { inboxFiles } from "./inbox";
-import { capabilities, namedRun, newLaunch, resumeLaunch, validateChoices, validId, validName, type Choices, type Instance, type Launcher, type Target } from "./launch";
+import { boundLaunchers, capabilities, inboxBinding, namedRun, newLaunch, resumeLaunch, validateChoices, validId, validName, type Choices, type Instance, type Launcher, type Target } from "./launch";
 import { registry, type Registry } from "./registry";
 
 const defaults: Choices = { model: "", effort: "", skills: [], roleRef: "", memories: false };
@@ -186,11 +186,12 @@ export default class AstroAgent extends View {
     this.action(cx, async () => {
       if (!instance && this.skillName.value().trim()) throw new Error("Add or clear the typed skill name before launching.");
       const name = instance ? "" : this.agentName.value().trim();
+      const binding = name ? inboxBinding(agent, target.machine) : null;
       if (name) {
         if (target.machine !== null) throw new Error("Names are available only for workspaces on this computer.");
         validName(name);
-        if (agent.key !== "claude" || capabilities(agent, null).resume !== "claude") {
-          throw new Error("Names are available for Claude Code, the launcher Astro has verified to load the inbox skill a named agent uses.");
+        if (!binding) {
+          throw new Error(`Astro has no verified inbox binding for the ${agent.name} launcher, so it cannot name it. Leave the name empty to start it unnamed.`);
         }
         if (terminals().some(terminal => terminal.state === "live" && terminal.name === name && !String(terminal.address).includes("/"))) {
           throw new Error(`An agent named ${name} is already running. Choose another name.`);
@@ -201,7 +202,7 @@ export default class AstroAgent extends View {
         ? { args: resumeLaunch(instance, agent, target), instance: null }
         : newLaunch(agent, target, choices, `aa-${randomUUID()}`);
       let named: string[] | null = null;
-      if (name && launch.instance) {
+      if (binding && launch.instance) {
         // herdr-core resolves the launcher where it starts terminals and then spawns that path directly; a shell function or alias is no program.
         const launcher = launch.args.argv[0];
         const found = await exec("hc", ["exec", "--", "sh", "-c", 'command -v -- "$1"', "astro", launcher]);
@@ -211,7 +212,7 @@ export default class AstroAgent extends View {
         }
         const inbox = await this.writeInbox();
         named = namedRun({ ...launch.args, folder: launch.args.folder || home(),
-          argv: [program, ...launch.args.argv.slice(1), "--plugin-dir", inbox.plugin] }, name, launch.instance.id);
+          argv: [program, ...launch.args.argv.slice(1), ...binding.args(inbox)] }, name, launch.instance.id);
       }
       await this.checkFiles(agent, target, choices);
       if (this.closed) return;
@@ -232,7 +233,7 @@ export default class AstroAgent extends View {
     });
   }
 
-  /** Astro's inbox command and the Claude Code plugin that teaches named agents to use it, rewritten only when they changed. */
+  /** Astro's inbox command and the contract that teaches named agents to use it, rewritten only when they changed. */
   private async writeInbox() {
     const inbox = inboxFiles(`${appHome()}/astro-agent`);
     for (const [path, text] of inbox.files) {
@@ -355,7 +356,9 @@ export default class AstroAgent extends View {
       .child(field("Name", target.machine
         ? note(t, "Names are available only for workspaces on this computer.")
         : v_flex().gap(5).child(input(t, this.agentName, "Agent name", this.busy))
-          .child(note(t, "Optional, for Claude Code. People and other named agents then message it by this name through its Astro inbox."))))
+          .child(note(t, this.agent && !inboxBinding(this.agent, null)
+            ? `Astro has no verified inbox binding for ${this.agent.name}, so it starts unnamed. Verified: ${boundLaunchers().join(", ")}.`
+            : "Optional. People and other named agents then message it by this name through its Astro inbox."))))
       .child(div().font_semibold().child("Launcher"))
       .child(this.loadingError ? note(t, this.loadingError) : !this.launchers ? note(t, "Checking launchers…")
         : this.launchers.length === 0 ? note(t, "Herdr has no configured agent launchers on this machine.")

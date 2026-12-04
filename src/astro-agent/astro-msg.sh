@@ -15,10 +15,21 @@ case $0 in
   */*) here=${0%/*} ;;
   *) printf 'astro-msg: run it by its path, for example sh ./astro-msg\n' >&2; exit 1 ;;
 esac
+# Commands are still found as the caller would find them: PATH entries relative to the caller's folder, and empty ones,
+# which mean that folder, are anchored to it ($PWD, set by sh) before the cd below.
+if [ -n "${PATH-}" ]; then
+  rest="$PATH:" path=''
+  while [ -n "$rest" ]; do
+    entry=${rest%%:*} rest=${rest#*:}
+    case $entry in /*) ;; *) entry="$PWD${entry:+/$entry}" ;; esac
+    path="$path${path:+:}$entry"
+  done
+  PATH=$path
+fi
 CDPATH= cd -P -- "${here:-/}" || exit 1
 root=inbox
 drafts=drafts
-notice='Astro inbox: you have a new message. Use your astro-inbox skill to read and acknowledge it.'
+notice='Astro inbox: you have a new message. Follow your Astro inbox instructions to read and acknowledge it.'
 hex='[0-9a-f]'
 # The drafts folder is Astro's own only as a real directory, not a link to another one.
 own_drafts() { [ -d "$drafts" ] && [ ! -h "$drafts" ]; }
@@ -40,14 +51,14 @@ is_name() {
 }
 is_local() { case $1 in t[0-9]*) case $1 in *[!0-9a-z]*) return 1 ;; esac ;; *) return 1 ;; esac; }
 
-# One terminal from `hc get --json`, read with jq: state, address, name, Astro id, status app and status word.
+# One terminal from `hc get --json`, read with jq: state, address, name, Astro id and herdr-core's status word.
 # A value that is not a string, or that holds a control character, reads as empty and so fails every check.
 look() {
   json=$(hc get --json -- "$1" 2>/dev/null) || return 1
-  fields=$(printf '%s' "$json" | jq -r '[.state, .address, .name, .labels["astro-agent"], .status.app, .status.state]
+  fields=$(printf '%s' "$json" | jq -r '[.state, .address, .name, .labels["astro-agent"], .status.state]
     | map(if type == "string" and (explode | all(. > 31 and . != 127)) then . else "" end) | join("\u001f")' 2>/dev/null) || return 1
   sep=$(printf '\037')
-  IFS=$sep read -r t_state t_address t_name t_id t_app t_status <<EOF
+  IFS=$sep read -r t_state t_address t_name t_id t_status <<EOF
 $fields
 EOF
 }
@@ -60,13 +71,13 @@ mybox() {
   printf '%s/%s' "$root" "$t_id"
 }
 
-# A fixed, content-free notice, only to the same live agent and only when it reports as a Claude Code receiver.
+# A fixed, content-free notice, only to the same live agent. Whichever launcher it runs, herdr-core's own status words
+# (idle, working, done, blocked, error) decide whether it may go; a provider's app name is never checked.
 notify() { # <address> <agent id> <name>
   address=$1 id=$2 name=$3
   look "$address" || { printf 'not notified: %s stopped\n' "$name"; exit 10; }
   if [ "$t_state" != live ] || [ "$t_id" != "$id" ]; then printf 'not notified: %s is no longer the same agent\n' "$name"; exit 10; fi
   [ -n "$t_status" ] || { printf 'not notified: %s is not reporting a status\n' "$name"; exit 10; }
-  [ "$t_app" = claude-code ] || { printf 'not notified: %s does not report as Claude Code\n' "$name"; exit 10; }
   case $t_status in
     idle | working) set -- --if "$t_status" ;;
     # --if takes only idle or working; the notice holds no message text, and herdr-core still refuses a blocked agent.

@@ -194,6 +194,31 @@ test("the command finds its drafts however the app home is spelled", () => {
   expect(files(bob, "queued").length).toBe(2);
 });
 
+test("the command works in the very folder it was started from, even one whose real name ends in a line break", () => {
+  // Folder resolution only: an ordinary link leads to the real folder, and nothing exists yet that could be cleaned up.
+  const real = join(dir, "home\n");
+  mkdirSync(real);
+  copyFileSync(join(dir, "astro-msg"), join(real, "astro-msg"));
+  symlinkSync(real, join(dir, "link"));
+  const script = join(dir, "link", "astro-msg");
+  const path = run(["draft"], "", script).out.trim();
+  const name = path.split("/").pop()!;
+  expect(path).toBe(join(dir, "link", "drafts", name));
+  expect(statSync(join(real, "drafts")).mode & 0o777).toBe(0o700);
+  expect(existsSync(join(dir, "home"))).toBe(false);
+  writeFileSync(path, "through the link");
+  expect(run(["send", "--draft", name, "--", "bob"], "", script).out).toMatch(/^queued \S+ for bob\n/);
+  expect(readdirSync(join(real, "inbox", bob, "queued")).length).toBe(1);
+  expect(existsSync(join(dir, "home"))).toBe(false);
+});
+
+test("a command started without a folder in its path refuses before creating anything", () => {
+  const r = Bun.spawnSync(["sh", "astro-msg", "draft"], { cwd: dir, env: { PATH: `${join(dir, "hc", "bin")}:/usr/bin:/bin`, FAKE_HC: join(dir, "hc") } });
+  expect(r.exitCode).toBe(1);
+  expect(r.stderr.toString()).toMatch(/run it by its path/);
+  expect(existsSync(join(dir, "drafts"))).toBe(false);
+});
+
 test("a receiver reads its own queued messages oldest first and acknowledges them, which moves them to acked", () => {
   send("alice", "first");
   Bun.sleepSync(1100);

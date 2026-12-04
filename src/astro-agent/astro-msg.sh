@@ -8,10 +8,16 @@
 # `notified <name>` (exit 0), `not notified: <why>` (exit 10) or `notice unconfirmed: <why>` (exit 11).
 set -u
 umask 077
-# Every path below is built from this physical folder and validated names, never from a caller's path.
-here=$(CDPATH= cd -P -- "$(dirname -- "$0")" && pwd -P) || exit 1
-root="$here/inbox"
-drafts="$here/drafts"
+# The command works inside the folder it was started from. It changes into that folder once, following the same
+# links the system followed to open this file (cd -P), and from then on uses only relative paths: no folder name is
+# captured, shortened or rebuilt. The folder's spelling comes from $0 by parameter expansion, which keeps every byte.
+case $0 in
+  */*) here=${0%/*} ;;
+  *) printf 'astro-msg: run it by its path, for example sh ./astro-msg\n' >&2; exit 1 ;;
+esac
+CDPATH= cd -P -- "${here:-/}" || exit 1
+root=inbox
+drafts=drafts
 notice='Astro inbox: you have a new message. Use your astro-inbox skill to read and acknowledge it.'
 hex='[0-9a-f]'
 # The drafts folder is Astro's own only as a real directory, not a link to another one.
@@ -92,7 +98,7 @@ send() {
   done
   # A draft is named, not given by path: only the file of that name in Astro's own drafts folder is read, and removed on every outcome.
   is_msg "$draft" || refuse "give the draft name: the last part of the path astro-msg draft printed"
-  own_drafts || refuse "the drafts folder $drafts is not Astro's own"
+  own_drafts || refuse "Astro's drafts folder is missing or not its own"
   file="$drafts/$draft"
   { [ -f "$file" ] && [ ! -h "$file" ]; } || refuse "no draft named $draft"
   trap 'rm -f "$file"' EXIT
@@ -130,12 +136,13 @@ send() {
 command=$1; shift
 case $command in
   draft)
-    mkdir -p "$drafts" && own_drafts && chmod 700 "$drafts" || fail "cannot make the private drafts folder $drafts"
+    mkdir -p "$drafts" && own_drafts && chmod 700 "$drafts" || fail "cannot make Astro's private drafts folder"
     # No timer: each new draft first removes unsent drafts older than a day; until then they stay in this private folder.
     find "$drafts" -type f -mmin +1440 -exec rm -f {} + 2>/dev/null
     msg="$(date +%s)-$$-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
     is_msg "$msg" || fail "cannot make a draft name"
-    printf '%s/%s\n' "$drafts" "$msg" ;;
+    # The new draft's path as the caller spelled this folder: the same folder this command now works in.
+    printf '%s/%s/%s\n' "$here" "$drafts" "$msg" ;;
   send) send "$@" ;;
   inbox)
     box=$(mybox) || exit 1

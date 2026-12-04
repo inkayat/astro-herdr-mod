@@ -104,7 +104,7 @@ agent at launch differs, through one binding per launcher:
 | Claude Code | `--plugin-dir $HERDR_APP_HOME/astro-agent/astro-inbox`, an Agent Skills plugin with the `astro-inbox` skill | 2.1.336 |
 | Pi | `--skill $HERDR_APP_HOME/astro-agent/astro-inbox/skills/astro-inbox`, the same skill | 1.7.0 |
 | OMP (oh-my-pi) | `--append-system-prompt $HERDR_APP_HOME/astro-agent/astro-inbox/contract.md`, the same contract appended to its system prompt. It takes the place of a discovered `APPEND_SYSTEM.md` for that named agent only. | 19.4.3 |
-| Codex | `-c developer_instructions=<the contract>` for that run. It replaces a `developer_instructions` set in your Codex config for that named agent only. | 0.173.0 |
+| Codex | `-c developer_instructions=<the contract>` for that run. It replaces a `developer_instructions` set in your Codex config for that named agent only. Codex runs commands in its sandbox, which cannot reach herdr-core, so `inbox`, `read`, `ack` and `send` fail there with "cannot look up this terminal". With Codex's **Ask for approval** permission mode, you approve each of those commands to run outside the sandbox. In the permission mode a fresh Codex home started in, Codex refused to ask, so it could neither read nor send. | 0.173.0 |
 | Hermes | `chat --query-file $HERDR_APP_HOME/astro-agent/astro-inbox/first-turn.md`: one visible setup turn at start that carries the same contract and asks only for "Astro inbox ready." Hermes loads skills only from its own folders, so this is the documented per-launch way. | v0.23.6 |
 
 Gemini CLI (deferred), OpenCode, custom launchers and launchers on other machines

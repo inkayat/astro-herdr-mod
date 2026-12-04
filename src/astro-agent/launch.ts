@@ -198,12 +198,11 @@ export function namedRun(args: { space: string; folder: string; argv: string[] }
   if (!/^[a-z0-9][a-z0-9._-]{0,31}$/.test(name) || /^t\d/.test(name)) {
     throw new Error("Use a name of 1-32 lowercase letters, digits, '.', '_' or '-' that starts with a letter or digit, but not with t and a digit.");
   }
-  // hc runs a lone argument with spaces or shell signs as a shell line.
-  if (args.argv.length === 1 && !/^[\w./@%+,:=-]+$/.test(args.argv[0])) {
-    throw new Error("Astro cannot name this launcher: herdr-core would run its command through a shell.");
-  }
+  // herdr-core 0.1.23 never reads a program containing "/" as a template (templates.rs `load`), nor several arguments as a
+  // shell line; env then runs the launcher from the terminal's PATH. env would read a NAME=value program as a variable.
+  if (args.argv[0].includes("=")) throw new Error("Astro cannot name a launcher whose program name contains '='.");
   return ["run", "--bg", "--json", "--no-parent", "--name", name, "--cwd", args.folder,
-    "--label", `herdr.space=${args.space}`, "--label", "astro-agent=1", "--", ...args.argv];
+    "--label", `herdr.space=${args.space}`, "--label", "astro-agent=1", "--", "/usr/bin/env", "--", ...args.argv];
 }
 
 export function resumeLaunch(instance: Instance, agent: Launcher, target: Target) {

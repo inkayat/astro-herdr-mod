@@ -227,9 +227,8 @@ function namedRun(args, name) {
   if (!/^[a-z0-9][a-z0-9._-]{0,31}$/.test(name) || /^t\d/.test(name)) {
     throw new Error("Use a name of 1-32 lowercase letters, digits, '.', '_' or '-' that starts with a letter or digit, but not with t and a digit.");
   }
-  if (args.argv.length === 1 && !/^[\w./@%+,:=-]+$/.test(args.argv[0])) {
-    throw new Error("Astro cannot name this launcher: herdr-core would run its command through a shell.");
-  }
+  if (args.argv[0].includes("="))
+    throw new Error("Astro cannot name a launcher whose program name contains '='.");
   return [
     "run",
     "--bg",
@@ -243,6 +242,8 @@ function namedRun(args, name) {
     `herdr.space=${args.space}`,
     "--label",
     "astro-agent=1",
+    "--",
+    "/usr/bin/env",
     "--",
     ...args.argv
   ];
@@ -360,7 +361,6 @@ function hcFailure({ code, stderr }) {
   } catch {}
   return { kind: "", message: stderr.trim() || `hc exited with code ${code}.` };
 }
-var looseName = (name) => name.normalize("NFC").toLowerCase();
 
 class AstroAgent extends View {
   handle;
@@ -542,19 +542,6 @@ class AstroAgent extends View {
       const choices = instance?.choices ?? this.choices;
       const launch = instance ? { args: resumeLaunch(instance, agent, target), instance: null } : newLaunch(agent, target, choices, `aa-${randomUUID()}`);
       const named = name ? namedRun({ ...launch.args, folder: launch.args.folder || home() }, name) : null;
-      if (named) {
-        const listed = await exec("hc", ["templates", "--json"]);
-        let templates;
-        try {
-          templates = JSON.parse(listed.stdout)?.templates;
-        } catch {}
-        if (listed.code !== 0 || !Array.isArray(templates))
-          throw new Error(`Herdr could not list herdr-core templates: ${hcFailure(listed).message}`);
-        const program = launch.args.argv[0];
-        const clash = templates.find((template) => typeof template?.name === "string" && looseName(template.name) === looseName(program));
-        if (clash)
-          throw new Error(`herdr-core would start its template ${clash.name} instead of ${program}. Rename that template to start ${program} under a name.`);
-      }
       await this.checkFiles(agent, target, choices);
       if (this.closed)
         return;
@@ -609,10 +596,15 @@ class AstroAgent extends View {
       this.sentNote = `Sent to ${to.name}.`;
     });
   }
-  dock() {
+  dock(cx) {
     const origin = this.origin;
     if (!origin || this.busy)
       return;
+    if (this.messageText.value().trim()) {
+      this.actionError = "Send or clear your message before docking; the docked composer starts empty.";
+      cx.notify();
+      return;
+    }
     run("pane.split", { direction: "down", pane: origin.pane, mod: "astro-agent", props: { mode: "message", source: origin.address } });
     this.dismiss();
   }
@@ -624,7 +616,7 @@ class AstroAgent extends View {
       this.sentNote = "";
       this.actionError = "";
       cx.notify();
-    }, { disabled: this.busy, selected: this.recipient?.address === agent.address }))) : note(t, this.docked && !this.source ? "This composer does not know which chat it was opened from, so it offers no one. Close it and dock it again from Astro Agent: Message an agent." : "No named Astro Agent is running on this computer. Give an agent a name when you create it."))).child(field("Message", v_flex2().gap(5).child(input(t, this.messageText, "Message text", this.busy)).child(note(t, "Herdr types it into that agent's conversation and presses Enter, after any draft you are typing there.")))).when(this.sentNote, (el) => el.child(note(t, this.sentNote))).when(!this.docked && origin, (el) => el.child(h_flex2().child(button(t, "dock", `Dock below ${terminals().find((terminal) => terminal.address === origin.address)?.name ?? origin.address}`, () => this.dock(), { disabled: this.busy }))));
+    }, { disabled: this.busy, selected: this.recipient?.address === agent.address }))) : note(t, this.docked && !this.source ? "This composer does not know which chat it was opened from, so it offers no one. Close it and dock it again from Astro Agent: Message an agent." : "No named Astro Agent is running on this computer. Give an agent a name when you create it."))).child(field("Message", v_flex2().gap(5).child(input(t, this.messageText, "Message text", this.busy)).child(note(t, "Herdr types it into that agent's conversation and presses Enter, after any draft you are typing there.")))).when(this.sentNote, (el) => el.child(note(t, this.sentNote))).when(!this.docked && origin, (el) => el.child(h_flex2().child(button(t, "dock", `Dock below ${terminals().find((terminal) => terminal.address === origin.address)?.name ?? origin.address}`, (cx) => this.dock(cx), { disabled: this.busy }))));
   }
   pickProject(cx) {
     this.action(cx, async () => {

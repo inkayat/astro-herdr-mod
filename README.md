@@ -38,11 +38,12 @@ name that is already running. A name has 1-32 lowercase letters, digits, `.`,
 `_` or `-`, starts with a letter or digit, and does not start with `t` and a
 digit (terminal addresses look like `t1f`). Names work for workspaces on this
 computer; a remote workspace's agents stay unnamed. A conversation reopened
-from **Saved conversations** starts unnamed. herdr-core starts one of its
-templates instead of any program with the same name, matching the file name the
-way your file system does (often ignoring case), whether or not the agent is
-named. So Astro refuses to name a launcher while a herdr-core template has its
-name in any letter case; rename that template to start the launcher by name.
+from **Saved conversations** starts unnamed. A named agent starts as
+`/usr/bin/env -- <launcher argv>`: herdr-core never treats a program path as one
+of its templates, so a template with the launcher's name (in any letter case)
+cannot replace it, and `env` finds the launcher on the terminal's `PATH`. Names
+therefore need `/usr/bin/env` (macOS, Linux and WSL); without it herdr-core
+refuses the launch. A launcher whose program name contains `=` cannot be named.
 
 **Message an agent** lists the named Astro Agents running on this computer.
 Choose one, write the message and press **Send**. herdr-core types it into that
@@ -69,7 +70,9 @@ followed by the chat's name. The composer opens as a pane below that chat
 (`pane.close`, Cmd-Shift-W by default on macOS). It is bound to the terminal
 that chat showed when you opened Astro, including one shown there with
 `terminal.show`. It never offers that terminal, even if its pane moves, and
-other agents in the same tab stay available. A docked composer that does not
+other agents in the same tab stay available. **Dock below** needs an empty
+composer: with an unsent message, Astro keeps the dialog and the message and
+asks you to send or clear it first. A docked composer that does not
 know its chat, for example one made by an older version, offers no one. **Dock
 below** appears only when the focused chat is a pane; a terminal in a layout
 block has no pane to split. The composer is a separate field: nothing you type

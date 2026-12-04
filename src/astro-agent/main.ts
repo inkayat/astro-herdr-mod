@@ -21,8 +21,6 @@ function hcFailure({ code, stderr }: { code: number; stderr: string }) {
   } catch {}
   return { kind: "", message: stderr.trim() || `hc exited with code ${code}.` };
 }
-// herdr-core opens `<name>.md` through the file system, which can ignore case and Unicode form (macOS).
-const looseName = (name: string) => name.normalize("NFC").toLowerCase();
 
 export default class AstroAgent extends View {
   private handle!: FocusHandle;
@@ -195,16 +193,6 @@ export default class AstroAgent extends View {
         ? { args: resumeLaunch(instance, agent, target), instance: null }
         : newLaunch(agent, target, choices, `aa-${randomUUID()}`);
       const named = name ? namedRun({ ...launch.args, folder: launch.args.folder || home() }, name) : null;
-      if (named) {
-        // herdr-core starts a template instead of a program with its name, and `hc run` then reads our arguments as its flags.
-        const listed = await exec("hc", ["templates", "--json"]);
-        let templates: unknown;
-        try { templates = JSON.parse(listed.stdout)?.templates; } catch {}
-        if (listed.code !== 0 || !Array.isArray(templates)) throw new Error(`Herdr could not list herdr-core templates: ${hcFailure(listed).message}`);
-        const program = launch.args.argv[0];
-        const clash = templates.find(template => typeof template?.name === "string" && looseName(template.name) === looseName(program));
-        if (clash) throw new Error(`herdr-core would start its template ${clash.name} instead of ${program}. Rename that template to start ${program} under a name.`);
-      }
       await this.checkFiles(agent, target, choices);
       if (this.closed) return;
       if (launch.instance?.resume) {
@@ -255,9 +243,15 @@ export default class AstroAgent extends View {
   }
 
   /** The composer docks below the chat the dialog opened from, bound to that chat's terminal. */
-  private dock() {
+  private dock(cx: Context) {
     const origin = this.origin;
     if (!origin || this.busy) return;
+    // The docked composer starts empty, so docking would drop an unsent message.
+    if (this.messageText.value().trim()) {
+      this.actionError = "Send or clear your message before docking; the docked composer starts empty.";
+      cx.notify();
+      return;
+    }
     run("pane.split", { direction: "down", pane: origin.pane, mod: "astro-agent", props: { mode: "message", source: origin.address } });
     this.dismiss();
   }
@@ -278,7 +272,7 @@ export default class AstroAgent extends View {
         .child(note(t, "Herdr types it into that agent's conversation and presses Enter, after any draft you are typing there."))))
       .when(this.sentNote, el => el.child(note(t, this.sentNote)))
       .when(!this.docked && origin, el => el.child(h_flex().child(button(t, "dock",
-        `Dock below ${terminals().find(terminal => terminal.address === origin!.address)?.name ?? origin!.address}`, () => this.dock(), { disabled: this.busy }))));
+        `Dock below ${terminals().find(terminal => terminal.address === origin!.address)?.name ?? origin!.address}`, cx => this.dock(cx), { disabled: this.busy }))));
   }
 
   private pickProject(cx: Context) {

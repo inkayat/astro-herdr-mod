@@ -25,7 +25,7 @@ let hcCalls: string[][] = [];
 let hcResult = { code: 0, stdout: "", stderr: "" };
 let peers: Peer[] = [];
 let modProps: Record<string, string> | null = null;
-let templateNames: string[] = [];
+let overlaysClosed: string[] = [];
 let execTimeouts: (number | undefined)[] = [];
 let execFailure: Error | null = null;
 const peer = (address: string, name: string | null, status: string | null = "idle", state = "live", labels: Record<string, string> | null = { "astro-agent": "1" }) =>
@@ -70,15 +70,12 @@ const space = (id: string, folder: string, machine: string | null) => ({ id, nam
 mock.module("herdr", () => ({
   appHome: () => "/app",
   checking: () => false,
-  closeOverlay() {},
+  closeOverlay(id: string) { overlaysClosed.push(id); },
   focused: () => focus,
   exec: (command: string, args: string[], options?: { timeout?: number }) => {
     if (command !== "hc") throw new Error(`unexpected exec ${command}`);
     hcCalls.push(args);
     execTimeouts.push(options?.timeout);
-    if (args[0] === "templates") {
-      return Promise.resolve({ code: 0, stdout: JSON.stringify({ templates: templateNames.map(name => ({ name, description: "", command: "pi" })) }), stderr: "" });
-    }
     return execFailure ? Promise.reject(execFailure) : Promise.resolve(hcResult);
   },
   home: () => "/Users/me",
@@ -136,7 +133,7 @@ async function open() {
 beforeEach(() => {
   inputs = {}; sent = []; checkedOn = []; writes = 0; stored = null; rolePath = ""; folderPath = null; failing = ""; pending = [];
   hcCalls = []; hcResult = { code: 0, stdout: "", stderr: "" }; peers = []; modProps = null;
-  commands = []; templateNames = []; execTimeouts = []; execFailure = null;
+  commands = []; overlaysClosed = []; execTimeouts = []; execFailure = null;
   focus = null; activeSpace = "sp1"; heldChecks = null;
   machineLayouts = [{ name: null, layout: "ready" }, { name: "box", layout: "ready" }, { name: "down", layout: "unavailable" }];
 });
@@ -359,8 +356,8 @@ test("a named agent starts through herdr-core under its name, in the chosen spac
   inputs["e.g. reviewer"].set_value(" reviewer ");
   await click("launch");
   const [{ id }] = JSON.parse(stored!).instances;
-  expect(hcCalls).toEqual([["templates", "--json"], ["run", "--bg", "--json", "--no-parent", "--name", "reviewer", "--cwd", "/project",
-    "--label", "herdr.space=sp1", "--label", "astro-agent=1", "--", "claude", "--session-id", id.slice(3)]]);
+  expect(hcCalls).toEqual([["run", "--bg", "--json", "--no-parent", "--name", "reviewer", "--cwd", "/project",
+    "--label", "herdr.space=sp1", "--label", "astro-agent=1", "--", "/usr/bin/env", "--", "claude", "--session-id", id.slice(3)]]);
   expect(sent).toEqual([]);
 });
 
@@ -535,22 +532,21 @@ test("a send outlasts herdr-core's default 60 s draft hold, and an unanswered se
   expect(inputs["Message text"].value()).toBe("hello");
 });
 
-test("a launcher that shares a herdr-core template's name cannot be named; unnamed launches are unchanged", async () => {
-  templateNames = ["Claude", "reviewer"];
-  const named = await open();
-  await named("agent:claude");
-  inputs["e.g. reviewer"].set_value("lead");
-  await named("launch");
-  expect(texts.join("\n")).toMatch(/template.*claude/i);
-  expect(hcCalls).toEqual([["templates", "--json"]]);
-  expect(writes).toBe(0);
-  const unnamed = await open();
-  await unnamed("agent:claude");
-  await unnamed("launch");
-  expect(launched()).toEqual([["claude", "--session-id", expect.stringMatching(/^[0-9a-f-]{36}$/)]]);
-  const other = await open();
-  await other("agent:gemini");
-  inputs["e.g. reviewer"].set_value("helper");
-  await other("launch");
-  expect(hcCalls.at(-1)!.slice(-2)).toEqual(["--", "gemini"]);
+test("docking keeps the dialog and an unsent message; an empty composer docks", async () => {
+  modProps = { overlay: "o1" };
+  focus = { space: "sp1", tab: "tb1", pane: "p1", terminal: "t1", shown: null, cwd: "/project" };
+  peers = [peer("t1", "alice"), peer("t6", "bob")];
+  const click = await open();
+  await click("mode:message");
+  await click("to:t6");
+  inputs["Message text"].set_value("half-written");
+  await click("dock");
+  expect(commands).toEqual([]);
+  expect(overlaysClosed).toEqual([]);
+  expect(inputs["Message text"].value()).toBe("half-written");
+  expect(texts.join("\n")).toMatch(/Send or clear your message/);
+  inputs["Message text"].set_value("");
+  await click("dock");
+  expect(commands.map(([name]) => name)).toEqual(["pane.split"]);
+  expect(overlaysClosed).toEqual(["o1"]);
 });

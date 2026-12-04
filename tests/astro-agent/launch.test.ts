@@ -114,10 +114,10 @@ test("saved Claude and Pi sessions resume by exact ID, never by latest or create
 describe("named launches", () => {
   const args = { space: "sp1", name: "claude", folder: "/work/it's $sample", argv: ["claude", "--model", "sonnet"] };
 
-  test("herdr-core gets the name, space, folder and exact argv as separate arguments", () => {
+  test("herdr-core gets the name, space, folder and the exact argv behind env, as separate arguments", () => {
     expect(namedRun(args, "reviewer")).toEqual(["run", "--bg", "--json", "--no-parent", "--name", "reviewer", "--cwd", "/work/it's $sample",
-      "--label", "herdr.space=sp1", "--label", "astro-agent=1", "--", "claude", "--model", "sonnet"]);
-    expect(namedRun({ ...args, argv: ["/bin/my-agent"] }, "a.b-c_9")).toContain("/bin/my-agent");
+      "--label", "herdr.space=sp1", "--label", "astro-agent=1", "--", "/usr/bin/env", "--", "claude", "--model", "sonnet"]);
+    expect(namedRun({ ...args, argv: ["/bin/my-agent"] }, "a.b-c_9").slice(-3)).toEqual(["/usr/bin/env", "--", "/bin/my-agent"]);
     expect(namedRun(args, "a".repeat(32))).toContain("a".repeat(32));
   });
 
@@ -127,9 +127,10 @@ describe("named launches", () => {
     }
   });
 
-  test("a launcher herdr-core would run through a shell is refused rather than named", () => {
-    for (const argv of [["my agent"], ["claude;rm"], ["$(x)"], ["a|b"]]) {
-      expect(() => namedRun({ ...args, argv }, "ok")).toThrow(/shell/i);
+  test("a lone launcher word with spaces or shell signs stays one program name, and env never reads it as a variable", () => {
+    for (const word of ["my agent", "claude;rm", "$(x)", "a|b"]) {
+      expect(namedRun({ ...args, argv: [word] }, "ok").slice(-3)).toEqual(["/usr/bin/env", "--", word]);
     }
+    expect(() => namedRun({ ...args, argv: ["FOO=1", "claude"] }, "ok")).toThrow(/=/);
   });
 });

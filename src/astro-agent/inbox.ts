@@ -15,9 +15,9 @@ You are a named Astro Agent. People and other named Astro Agents leave you messa
 - Read one: \`sh '${script}' read <message-id>\`
 - Acknowledge it once you have read it: \`sh '${script}' ack <message-id>\`. That moves it to your acknowledged messages; it does not mean the request is done.
 - Message another named Astro Agent (\`hc ls\` shows the names of running agents). The message never goes into a shell command:
-  1. Run \`sh '${script}' draft\`. It prints the path of a new private file.
+  1. Run \`sh '${script}' draft\`. It prints the path of a new private file; the last part of that path is the draft's name.
   2. Write the whole message into that file with your file-writing tool, not with the shell (no echo, printf, here-document or redirection).
-  3. Run \`sh '${script}' send --draft '<that path>' <agent-name>\`.
+  3. Run \`sh '${script}' send --draft <draft name> <agent-name>\`, giving the name only, not the path.
 
   \`queued <id> for <name>\` means the message is in that agent's inbox, whatever the notice line after it says; do not send it again. \`refused: <why>\` means nothing was queued. With neither, check with that agent's person before sending again.
 

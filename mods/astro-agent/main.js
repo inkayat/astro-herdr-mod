@@ -288,19 +288,22 @@ function form(t, profile, f) {
 // src/astro-agent/astro-msg.sh
 var astro_msg_default = `#!/bin/sh
 # Astro Agent inbox. Written by the Astro Agent mod, which replaces edits. Needs sh, jq and hc.
-#   draft                                                        print a new private file path to write a message into
-#   send [--id <agent id>] --draft <path> [--] <agent name>      queue that message for a named Astro Agent
+#   draft                                                        make the private drafts folder; print a new draft's file path
+#   send [--id <agent id>] --draft <draft name> [--] <agent name>  queue that draft (named by the last part of its path)
 #   inbox | read <message id> | ack <message id>                 your own messages, in your agent's terminal
 # Messages are files in ./inbox/<agent id>/queued, moved to ./inbox/<agent id>/acked when acknowledged.
 # send prints \`refused: <why>\` (exit 2) when nothing was queued, else \`queued <id> for <name>\` and then
 # \`notified <name>\` (exit 0), \`not notified: <why>\` (exit 10) or \`notice unconfirmed: <why>\` (exit 11).
 set -u
 umask 077
-here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd) || exit 1
+# Every path below is built from this physical folder and validated names, never from a caller's path.
+here=$(CDPATH= cd -P -- "$(dirname -- "$0")" && pwd -P) || exit 1
 root="$here/inbox"
 drafts="$here/drafts"
 notice='Astro inbox: you have a new message. Use your astro-inbox skill to read and acknowledge it.'
 hex='[0-9a-f]'
+# The drafts folder is Astro's own only as a real directory, not a link to another one.
+own_drafts() { [ -d "$drafts" ] && [ ! -h "$drafts" ]; }
 
 fail() { printf 'astro-msg: %s\\n' "$*" >&2; exit 1; }
 refuse() { printf 'refused: %s\\n' "$*"; exit 2; }
@@ -375,17 +378,17 @@ send() {
       *) break ;;
     esac
   done
-  # Only a file directly in Astro's private drafts folder, however that folder's path is spelled. It is removed on every outcome.
-  name=\${draft##*/}
-  folder=$(CDPATH= cd -- "$drafts" 2>/dev/null && pwd -P) || folder=''
-  given=$(CDPATH= cd -- "\${draft%/*}" 2>/dev/null && pwd -P) || given=''
-  { is_msg "$name" && [ -n "$folder" ] && [ "$given" = "$folder" ] && [ -f "$draft" ] && [ ! -h "$draft" ]; } || refuse "write the message into a file from astro-msg draft"
-  trap 'rm -f "$draft"' EXIT
-  [ $# -eq 1 ] || refuse "usage: astro-msg send [--id <agent id>] --draft <path> <agent name>"
+  # A draft is named, not given by path: only the file of that name in Astro's own drafts folder is read, and removed on every outcome.
+  is_msg "$draft" || refuse "give the draft name: the last part of the path astro-msg draft printed"
+  own_drafts || refuse "the drafts folder $drafts is not Astro's own"
+  file="$drafts/$draft"
+  { [ -f "$file" ] && [ ! -h "$file" ]; } || refuse "no draft named $draft"
+  trap 'rm -f "$file"' EXIT
+  [ $# -eq 1 ] || refuse "usage: astro-msg send [--id <agent id>] --draft <draft name> <agent name>"
   to=$1
   is_name "$to" || refuse "not an agent name: $to"
   [ -z "$bound" ] || is_id "$expect" || refuse "not an Astro agent id"
-  [ -n "$(tr -d '[:space:]' < "$draft")" ] || refuse "the message is empty"
+  [ -n "$(tr -d '[:space:]' < "$file")" ] || refuse "the message is empty"
   command -v jq >/dev/null 2>&1 || refuse "jq is not installed"
   look "$to" || refuse "no running agent is named $to"
   [ "$t_state" = live ] || refuse "$to is not running"
@@ -404,7 +407,7 @@ send() {
   msg="$(date +%s)-$$-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \\n')"
   is_msg "$msg" || refuse "cannot make a message id"
   { printf 'id: %s\\nfrom: %s\\nto: %s %s\\nat: %s\\n\\n' "$msg" "$from" "$to" "$id" "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-    cat "$draft"; } > "$box/tmp/$msg" || refuse "cannot write the message"
+    cat "$file"; } > "$box/tmp/$msg" || refuse "cannot write the message"
   # One rename on the same file system: the message appears in queued whole or not at all.
   mv "$box/tmp/$msg" "$box/queued/$msg" || refuse "cannot queue the message"
   printf 'queued %s for %s\\n' "$msg" "$to"
@@ -415,7 +418,7 @@ send() {
 command=$1; shift
 case $command in
   draft)
-    mkdir -p "$drafts" && chmod 700 "$drafts" || fail "cannot create $drafts"
+    mkdir -p "$drafts" && own_drafts && chmod 700 "$drafts" || fail "cannot make the private drafts folder $drafts"
     # No timer: each new draft first removes unsent drafts older than a day; until then they stay in this private folder.
     find "$drafts" -type f -mmin +1440 -exec rm -f {} + 2>/dev/null
     msg="$(date +%s)-$$-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \\n')"
@@ -460,9 +463,9 @@ You are a named Astro Agent. People and other named Astro Agents leave you messa
 - Read one: \`sh '${script}' read <message-id>\`
 - Acknowledge it once you have read it: \`sh '${script}' ack <message-id>\`. That moves it to your acknowledged messages; it does not mean the request is done.
 - Message another named Astro Agent (\`hc ls\` shows the names of running agents). The message never goes into a shell command:
-  1. Run \`sh '${script}' draft\`. It prints the path of a new private file.
+  1. Run \`sh '${script}' draft\`. It prints the path of a new private file; the last part of that path is the draft's name.
   2. Write the whole message into that file with your file-writing tool, not with the shell (no echo, printf, here-document or redirection).
-  3. Run \`sh '${script}' send --draft '<that path>' <agent-name>\`.
+  3. Run \`sh '${script}' send --draft <draft name> <agent-name>\`, giving the name only, not the path.
 
   \`queued <id> for <name>\` means the message is in that agent's inbox, whatever the notice line after it says; do not send it again. \`refused: <why>\` means nothing was queued. With neither, check with that agent's person before sending again.
 
@@ -815,11 +818,10 @@ class AstroAgent extends View {
         const answer = await exec("hc", ["exec", "--", "sh", inbox.script, "draft"]);
         if (answer.code !== 0)
           throw new Error(why(answer));
-        const name = answer.stdout.trim().split("/").pop() ?? "";
-        if (!messageId.test(name))
+        draft = answer.stdout.trim().split("/").pop() ?? "";
+        if (!messageId.test(draft))
           throw new Error("the inbox command gave no private draft");
-        draft = `${inbox.drafts}/${name}`;
-        await writeTextFile(draft, text, null);
+        await writeTextFile(`${inbox.drafts}/${draft}`, text, null);
       } catch (error) {
         throw new Error(`Not queued for ${to.name}: ${error.message}`);
       }

@@ -41,10 +41,11 @@ const peer = (address: string, name: string | null, status: string | null = "idl
   ({ address, name, labels, state, status });
 const resolveCall = ["exec", "--", "sh", "-c", 'command -v -- "$1"', "astro", "claude"];
 const draftCall = ["exec", "--", "sh", command, "draft"];
-const draftPath = (n: number) => `/app/astro-agent/drafts/179640000${n}-1-0a0b0c0d`;
-/** The panel asks for a private draft, writes the message there, and sends only the draft's path. */
+const draftName = (n: number) => `179640000${n}-1-0a0b0c0d`;
+const draftPath = (n: number) => `/app/astro-agent/drafts/${draftName(n)}`;
+/** The panel asks for a private draft, writes the message into its file, and sends only the draft's name. */
 const deliveryCalls = (address: string, name: string, n: number) =>
-  [draftCall, ["exec", "--timeout", "115", "--", "sh", command, "send", "--id", idOf(address), "--draft", draftPath(n), "--", name]];
+  [draftCall, ["exec", "--timeout", "115", "--", "sh", command, "send", "--id", idOf(address), "--draft", draftName(n), "--", name]];
 const launched = () => sent.map(args => args.argv);
 const launchers = () => [["claude"], ["codex", "--no-daemon"], ["gemini"], ["hermes"], ["pi"]].map(run => ({ key: run[0], name: run[0], run, installed: true }));
 
@@ -560,9 +561,8 @@ test("an app home given with a trailing slash still sends through a private draf
   await click("send");
   expect(texts).toContain("Queued for alice and notified.");
   const send = hcCalls.find(args => args.includes("send"))!;
-  const draft = send[send.indexOf("--draft") + 1];
-  expect(draft.split("/").pop()).toBe(draftPath(1).split("/").pop());
-  expect(files[draft]).toBe("hello");
+  expect(send[send.indexOf("--draft") + 1]).toBe(draftName(1));
+  expect(files[`/app//astro-agent/drafts/${draftName(1)}`]).toBe("hello");
 });
 
 test("docked beside a chat, the composer opens ready, leaves out exactly that chat, and types nowhere else", async () => {

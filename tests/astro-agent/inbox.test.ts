@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -21,19 +21,19 @@ function calls() {
   const log = join(dir, "hc", "calls");
   return existsSync(log) ? readFileSync(log, "utf8").split("\n").filter(Boolean).map(line => line.split("\t").slice(0, -1)) : [];
 }
-function run(args: string[], me = "") {
+function run(args: string[], me = "", script = join(dir, "astro-msg")) {
   const env: Record<string, string> = { PATH: `${join(dir, "hc", "bin")}:/usr/bin:/bin`, FAKE_HC: join(dir, "hc") };
   if (me) env.HC_TERMINAL_ID = me;
-  const r = Bun.spawnSync(["sh", join(dir, "astro-msg"), ...args], { env });
+  const r = Bun.spawnSync(["sh", script, ...args], { env });
   return { code: r.exitCode, out: r.stdout.toString(), err: r.stderr.toString() };
 }
-/** What the panel and the skill do: ask for a draft path, write the message there as data, then send that draft. */
+/** What the panel and the skill do: ask for a draft, write the message into its file as data, then send the draft by name. */
 function send(to: string, body: string, { me = "", id = "" } = {}) {
   const draft = run(["draft"], me);
   expect(draft.code).toBe(0);
   const path = draft.out.trim();
   writeFileSync(path, body);
-  return { ...run(["send", ...(id ? ["--id", id] : []), "--draft", path, "--", to], me), path };
+  return { ...run(["send", ...(id ? ["--id", id] : []), "--draft", path.split("/").pop()!, "--", to], me), path };
 }
 const box = (id: string, state: string) => join(dir, "inbox", id, state);
 const files = (id: string, state: string) => existsSync(box(id, state)) ? readdirSync(box(id, state)) : [];
@@ -135,15 +135,30 @@ test("nothing is queued for a missing, stopped, mismatched, non-Astro, address-s
   expect(calls().filter(call => call[0] === "send")).toEqual([]);
 });
 
-test("only a draft Astro handed out is read, and identifiers must be whole tokens", () => {
-  writeFileSync(join(dir, "outside"), "not a draft");
-  const draft = run(["draft"]).out.trim();
-  writeFileSync(draft, "fine");
-  for (const path of [join(dir, "outside"), `${draft}\n${draft}`, join(dir, "drafts", "..", "outside")]) {
-    const r = run(["send", "--draft", path, "--", "bob"]);
+test("send reads and removes only the named draft in Astro's own drafts folder; a path is refused and left alone", () => {
+  const name = run(["draft"]).out.trim().split("/").pop()!;
+  mkdirSync(join(dir, "elsewhere"));
+  const elsewhere = join(dir, "elsewhere", name);
+  writeFileSync(elsewhere, "not a draft");
+  writeFileSync(join(dir, "drafts", name), "the draft");
+  for (const given of [elsewhere, join(dir, "drafts", name), `drafts/${name}`, `../elsewhere/${name}`, `${name}\n${name}`, "1796400000-1-0a0b0c0d"]) {
+    const r = run(["send", "--draft", given, "--", "bob"]);
     expect(r.code).toBe(2);
     expect(r.out).toMatch(/^refused: /);
   }
+  expect(readFileSync(elsewhere, "utf8")).toBe("not a draft");
+  expect(readFileSync(join(dir, "drafts", name), "utf8")).toBe("the draft");
+  expect(existsSync(join(dir, "inbox"))).toBe(false);
+  // A drafts folder that is a link to another folder is not Astro's private folder.
+  rmSync(join(dir, "drafts"), { recursive: true });
+  symlinkSync(join(dir, "elsewhere"), join(dir, "drafts"));
+  expect(run(["draft"]).code).not.toBe(0);
+  expect(run(["send", "--draft", name, "--", "bob"]).out).toMatch(/^refused: /);
+  expect(readFileSync(elsewhere, "utf8")).toBe("not a draft");
+  expect(existsSync(join(dir, "inbox"))).toBe(false);
+});
+
+test("identifiers must be whole tokens", () => {
   send("alice", "first");
   const [msg] = files(alice, "queued");
   for (const command of ["read", "ack"]) {
@@ -151,27 +166,30 @@ test("only a draft Astro handed out is read, and identifiers must be whole token
     expect(run([command, `${msg}\nx`], "t1").code).not.toBe(0);
   }
   expect(files(alice, "queued")).toEqual([msg]);
-  expect(run(["send", "--id", `${bob}\n${alice}`, "--draft", draft, "--", "bob"]).out).toMatch(/^refused: /);
+  const name = run(["draft"]).out.trim().split("/").pop()!;
+  writeFileSync(join(dir, "drafts", name), "fine");
+  expect(run(["send", "--id", `${bob}\n${alice}`, "--draft", name, "--", "bob"]).out).toMatch(/^refused: /);
 });
 
 test("an explicit but empty agent id is refused, not treated as a send by name", () => {
   const draft = run(["draft"]).out.trim();
   writeFileSync(draft, "bound to an agent");
-  const r = run(["send", "--id", "", "--draft", draft, "--", "bob"]);
+  const r = run(["send", "--id", "", "--draft", draft.split("/").pop()!, "--", "bob"]);
   expect(r.code).toBe(2);
   expect(r.out).toBe("refused: not an Astro agent id\n");
   expect(existsSync(draft)).toBe(false);
   expect(existsSync(join(dir, "inbox"))).toBe(false);
 });
 
-test("a draft named through another spelling of the same private folder is accepted", () => {
+test("the command finds its drafts however the app home is spelled", () => {
   // An app home given with a trailing slash, or through a symlinked parent such as macOS's /var, names the same folder.
-  for (const spell of [(path: string) => path.replace("/drafts/", "//drafts/"), (path: string) => `${realpathSync(join(dir, "drafts"))}/${path.split("/").pop()}`]) {
-    const draft = spell(run(["draft"]).out.trim());
-    writeFileSync(draft, "same folder");
-    const r = run(["send", "--draft", draft, "--", "bob"]);
+  for (const home of [`${dir}/`, realpathSync(dir)]) {
+    const script = `${home}/astro-msg`;
+    const name = run(["draft"], "", script).out.trim().split("/").pop()!;
+    writeFileSync(`${home}/drafts/${name}`, "same folder");
+    const r = run(["send", "--draft", name, "--", "bob"], "", script);
     expect(r.out).toMatch(/^queued \S+ for bob\n/);
-    expect(existsSync(draft)).toBe(false);
+    expect(existsSync(join(dir, "drafts", name))).toBe(false);
   }
   expect(files(bob, "queued").length).toBe(2);
 });

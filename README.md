@@ -58,9 +58,12 @@ gets a new, empty inbox, and a message chosen for the earlier agent is refused.
 One command does the queueing for people and agents:
 `$HERDR_APP_HOME/astro-agent/astro-msg` (a `sh` script Astro writes there).
 The message travels as data, never as a command argument or shell text:
-`astro-msg draft` names a new file in the private `drafts` folder, the sender
-writes the message into it, and `astro-msg send --draft <that file> <name>`
-queues it and removes the draft, whether or not it was queued. A draft that
+`astro-msg draft` prints the path of a new file in the private `drafts` folder
+(a real directory, not a link), the sender writes the message into it, and
+`astro-msg send --draft <draft name> <name>` queues it. The draft is given by
+its name, the last part of that path, never by a path: `send` reads and
+removes only the file of that name in its own `drafts` folder, whether or not
+the message was queued. A draft that
 never reaches `send` (for example when Astro could not start it) stays in
 `$HERDR_APP_HOME/astro-agent/drafts` until a later `astro-msg draft` removes
 drafts older than a day; nothing runs on a timer. You can delete files in that
@@ -133,7 +136,7 @@ intercept what you type into an agent's conversation, so an `@name` there goes
 to that agent like any other text.
 
 An Astro Agent messages another one with its `astro-inbox` skill, which runs
-`astro-msg draft` and `astro-msg send --draft <file> <name>` in its own terminal. Astro
+`astro-msg draft` and `astro-msg send --draft <draft name> <name>` in its own terminal. Astro
 grants no new permission for this: an agent that can run commands could
 already write files and run `hc`. The sender recorded in the message is the
 named agent in that terminal; it is not authenticated. Messages are queued only

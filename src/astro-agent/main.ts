@@ -255,16 +255,15 @@ export default class AstroAgent extends View {
       }
       const inbox = await this.writeInbox();
       const why = (result: { code: number; stderr: string }) => hcFailure(result).message.replace(/^astro-msg: /, "").replace(/\.$/, "");
-      // The message is written only to a private file; process arguments carry that file's path, never the text.
-      // Only the draft's name is taken from the answer; the path is built on Astro's own drafts folder, which the command checks is its own.
+      // The message is written only to a private file; process arguments carry that draft's name, never the text or a path.
+      // The name comes from the inbox command's answer; Astro writes into its own drafts folder, where the command reads that name back.
       let draft: string;
       try {
         const answer = await exec("hc", ["exec", "--", "sh", inbox.script, "draft"]);
         if (answer.code !== 0) throw new Error(why(answer));
-        const name = answer.stdout.trim().split("/").pop() ?? "";
-        if (!messageId.test(name)) throw new Error("the inbox command gave no private draft");
-        draft = `${inbox.drafts}/${name}`;
-        await writeTextFile(draft, text, null);
+        draft = answer.stdout.trim().split("/").pop() ?? "";
+        if (!messageId.test(draft)) throw new Error("the inbox command gave no private draft");
+        await writeTextFile(`${inbox.drafts}/${draft}`, text, null);
       } catch (error) {
         throw new Error(`Not queued for ${to.name}: ${(error as Error).message}`);
       }

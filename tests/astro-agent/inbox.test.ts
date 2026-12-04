@@ -190,17 +190,21 @@ test("storage tools come only from /usr/bin and /bin, and a stale value from the
     chmodSync(join(project, "bin", tool === "rm" ? "stale-rm" : tool), 0o755);
   }
   mkdirSync(join(dir, "drafts"), { mode: 0o700 });
-  const old = join(dir, "drafts", "1796000000-1-0a0b0c0d");
-  writeFileSync(old, "an unsent draft from two days ago");
-  utimesSync(old, new Date(Date.now() - 2 * 86_400_000), new Date(Date.now() - 2 * 86_400_000));
-  for (const shell of ["/bin/sh", "/bin/dash"]) {
+  // /bin/sh always; /bin/dash too when this machine has it (ASTRO_TEST_DASH points elsewhere to check the case without it).
+  const dash = process.env.ASTRO_TEST_DASH ?? "/bin/dash";
+  const shells = ["/bin/sh", ...existsSync(dash) ? [dash] : []];
+  for (const [i, shell] of shells.entries()) {
+    // Each shell gets its own old draft, so each shell's sweep is checked on its own.
+    const old = join(dir, "drafts", `179600000${i}-1-0a0b0c0d`);
+    writeFileSync(old, "an unsent draft from two days ago");
+    utimesSync(old, new Date(Date.now() - 2 * 86_400_000), new Date(Date.now() - 2 * 86_400_000));
     const r = Bun.spawnSync([shell, join(dir, "astro-msg"), "draft"], { cwd: project,
       env: { PATH: "bin", FAKE_HC: join(dir, "hc"), tool_rm: join(project, "bin", "stale-rm") } });
     expect(r.stderr.toString()).toBe("");
     expect(r.exitCode).toBe(0);
     expect(r.stdout.toString()).toMatch(/\/drafts\/\d+-\d+-[0-9a-f]{8}\n$/);
+    expect(existsSync(old)).toBe(false);
   }
-  expect(existsSync(old)).toBe(false);
   expect(statSync(join(dir, "drafts")).mode & 0o777).toBe(0o700);
   expect(readdirSync(join(dir, "hc")).filter(name => name.endsWith("-ran"))).toEqual([]);
 });

@@ -154,9 +154,13 @@ already write files and run `hc`. The sender recorded in the message is the
 named agent in that terminal; it is not authenticated. Messages are queued only
 when sent. Astro does not relay, forward or reply on its own.
 
-Limits: names and the inbox need `sh`, `jq` and standard Unix tools (`sed`,
-`od`, `mv`, `find`) on this computer (macOS, Linux, WSL); install `jq` if
-`command -v jq` finds none. Native Windows is not supported. Agents on other
+Limits: names and the inbox need `sh`, `jq` and the system's file tools (`sed`,
+`od`, `tr`, `date`, `mkdir`, `chmod`, `find`, `rm`, `mv`, `cat`, `ls`, `head`)
+on this computer (macOS, Linux, WSL). The inbox command runs `hc` and `jq` as
+the calling agent would, in its project with its `PATH`; install `jq` if
+`command -v jq` finds none there. It takes the file tools only from `/usr/bin`
+or `/bin` and refuses when one is missing, so a system that keeps them
+elsewhere is not supported. Native Windows is not supported. Agents on other
 machines, and launchers without an inbox binding, stay unnamed. There is
 no queue viewer yet.
 

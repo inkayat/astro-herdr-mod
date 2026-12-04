@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -170,7 +170,7 @@ test("a tool the caller does not have stays missing after the command moves into
   copyFileSync(join(dir, "hc", "bin", "hc"), join(project, "bin", "hc"));
   chmodSync(join(project, "bin", "hc"), 0o755);
   // A program named jq in Astro's own folder, which the caller's PATH does not reach, must not be picked up.
-  writeFileSync(join(dir, "jq"), "#!/bin/sh\ntouch \"$FAKE_HC/astro-folder-jq-ran\"\n");
+  writeFileSync(join(dir, "jq"), "#!/bin/sh\n: > \"$FAKE_HC/astro-folder-jq-ran\"\n");
   chmodSync(join(dir, "jq"), 0o755);
   for (const path of ["bin", ""]) {
     const r = Bun.spawnSync(["/bin/sh", join(dir, "astro-msg"), "inbox"], { cwd: project, env: { PATH: path, FAKE_HC: join(dir, "hc"), HC_TERMINAL_ID: "t1" } });
@@ -178,6 +178,31 @@ test("a tool the caller does not have stays missing after the command moves into
     expect(r.stderr.toString()).toBe("astro-msg: jq is not installed\n");
   }
   expect(existsSync(join(dir, "hc", "astro-folder-jq-ran"))).toBe(false);
+});
+
+test("storage tools come only from /usr/bin and /bin, and a stale value from the environment never runs", () => {
+  // A project offers its own storage tools, and nothing named rm; the environment carries a stale tool_rm.
+  const project = join(dir, "own-tools");
+  mkdirSync(join(project, "bin"), { recursive: true });
+  for (const tool of ["chmod", "mkdir", "find", "date", "od", "tr", "rm"]) {
+    const mark = tool === "rm" ? "stale-rm-ran" : `project-${tool}-ran`;
+    writeFileSync(join(project, "bin", tool === "rm" ? "stale-rm" : tool), `#!/bin/sh\n: > "$FAKE_HC/${mark}"\nexit 1\n`);
+    chmodSync(join(project, "bin", tool === "rm" ? "stale-rm" : tool), 0o755);
+  }
+  mkdirSync(join(dir, "drafts"), { mode: 0o700 });
+  const old = join(dir, "drafts", "1796000000-1-0a0b0c0d");
+  writeFileSync(old, "an unsent draft from two days ago");
+  utimesSync(old, new Date(Date.now() - 2 * 86_400_000), new Date(Date.now() - 2 * 86_400_000));
+  for (const shell of ["/bin/sh", "/bin/dash"]) {
+    const r = Bun.spawnSync([shell, join(dir, "astro-msg"), "draft"], { cwd: project,
+      env: { PATH: "bin", FAKE_HC: join(dir, "hc"), tool_rm: join(project, "bin", "stale-rm") } });
+    expect(r.stderr.toString()).toBe("");
+    expect(r.exitCode).toBe(0);
+    expect(r.stdout.toString()).toMatch(/\/drafts\/\d+-\d+-[0-9a-f]{8}\n$/);
+  }
+  expect(existsSync(old)).toBe(false);
+  expect(statSync(join(dir, "drafts")).mode & 0o777).toBe(0o700);
+  expect(readdirSync(join(dir, "hc")).filter(name => name.endsWith("-ran"))).toEqual([]);
 });
 
 test("a reused name gets a fresh inbox; a send bound to the earlier agent is refused before queueing", () => {

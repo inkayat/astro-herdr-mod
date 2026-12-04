@@ -15,29 +15,29 @@ case $0 in
   */*) here=${0%/*} ;;
   *) printf 'astro-msg: run it by its path, for example sh ./astro-msg\n' >&2; exit 1 ;;
 esac
-# Two contexts, and PATH is never changed. hc and jq, the programs this command talks to, run as the caller runs them:
-# in the caller's folder ($PWD, set by sh) with the caller's PATH, so a project's own tools and their helpers work and a
-# tool the caller lacks stays missing. Storage happens in Astro's folder, entered once below. Its file tools are looked
-# up now, along the caller's PATH from the caller's folder, and each is then called by the path found or stays missing.
+# Two contexts, and the command's PATH is never changed. hc and jq, the programs this command talks to, run as the
+# caller runs them: in the caller's folder ($PWD, set by sh) with the caller's PATH, so a project's own tools and their
+# helpers work and a tool the caller lacks stays missing.
 caller=$PWD
 in_caller() ( CDPATH= cd -- "$caller" || exit 127; exec "$@" )
 hc() { in_caller hc "$@"; }
 jq() { in_caller jq "$@"; }
 have() ( unset -f "$1"; CDPATH= cd -- "$caller" && command -v "$1" >/dev/null 2>&1 )
-# With PATH unset the shell's own default, which has only absolute folders, applies wherever the command runs.
-if [ -n "${PATH+set}" ]; then
-  for tool in sed od tr date mkdir chmod find rm mv cat ls head; do
-    found='' rest="$PATH:"
-    while [ -n "$rest" ]; do
-      entry=${rest%%:*} rest=${rest#*:}
-      case $entry in /*) dir=$entry ;; '') dir=$caller ;; *) dir=$caller/$entry ;; esac
-      if [ -f "$dir/$tool" ] && [ -x "$dir/$tool" ]; then found=$dir/$tool; break; fi
-    done
-    # Only the fixed tool name is part of the evaluated text; a path found stays in a variable.
-    if [ -n "$found" ]; then eval "tool_$tool=\$found; $tool() { \"\$tool_$tool\" \"\$@\"; }"
-    else eval "$tool() { printf 'astro-msg: $tool: not found\n' >&2; return 127; }"; fi
+# Storage happens in Astro's folder, entered once below, with the system's own file tools only: each comes from
+# /usr/bin or /bin (macOS, Linux and WSL keep them there) and runs with just those folders as its PATH, so neither it
+# nor anything it starts can pick a program from the caller's project or from Astro's folder. A tool missing there
+# makes the command refuse; it is not looked for anywhere else. Every tool_ value is set here, never inherited.
+system_path=/usr/bin:/bin
+for tool in sed od tr date mkdir chmod find rm mv cat ls head; do
+  found=''
+  for dir in /usr/bin /bin; do
+    if [ -f "$dir/$tool" ] && [ -x "$dir/$tool" ]; then found=$dir/$tool; break; fi
   done
-fi
+  # Only the fixed tool name is part of the evaluated text; the path found stays in a variable.
+  eval "tool_$tool=\$found"
+  if [ -n "$found" ]; then eval "$tool() { PATH=\$system_path \"\$tool_$tool\" \"\$@\"; }"
+  else eval "$tool() { printf 'astro-msg: $tool is not in /usr/bin or /bin\n' >&2; return 127; }"; fi
+done
 CDPATH= cd -P -- "${here:-/}" || exit 1
 root=inbox
 drafts=drafts
@@ -161,8 +161,8 @@ case $command in
   draft)
     mkdir -p "$drafts" && own_drafts && chmod 700 "$drafts" || fail "cannot make Astro's private drafts folder"
     # No timer: each new draft first removes unsent drafts older than a day; until then they stay in this private folder.
-    # find starts rm itself, so it is given the rm found for the caller; with none found, nothing is swept.
-    if [ -n "${tool_rm-}" ] || [ -z "${PATH+set}" ]; then find "$drafts" -type f -mmin +1440 -exec "${tool_rm:-rm}" -f {} + 2>/dev/null; fi
+    # find starts rm itself, so it gets the system rm set above; with either tool missing, nothing is swept.
+    if [ -n "$tool_find" ] && [ -n "$tool_rm" ]; then find "$drafts" -type f -mmin +1440 -exec "$tool_rm" -f {} + 2>/dev/null; fi
     msg="$(date +%s)-$$-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
     is_msg "$msg" || fail "cannot make a draft name"
     # The new draft's path as the caller spelled this folder: the same folder this command now works in.

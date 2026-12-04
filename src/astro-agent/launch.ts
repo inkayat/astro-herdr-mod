@@ -137,6 +137,42 @@ export function capabilities(agent: Launcher, machine: string | null): Capabilit
     conversation: "Astro cannot verify conversation resume for this launcher." };
 }
 
+/** What a launch binding gets: Astro's inbox contract as text and as a file, as a skill folder inside an Agent Skills plugin, and as a setup turn file. */
+export interface InboxContract { plugin: string; skill: string; contract: string; contractFile: string; firstTurn: string }
+/**
+ * How a stock launcher is told Astro's inbox contract when it starts: the only per-provider part of naming. Storage,
+ * commands, notices and receipts are the same for every launcher. A future launcher becomes nameable by adding one
+ * entry here: Herdr's stock argv for it, the version its documented interface was verified on, and how that interface
+ * gets the contract. Launchers without an entry, and launchers whose argv differs from the stock one, start unnamed.
+ */
+interface InboxBinding { stock: string[]; verified: string; extend: (argv: string[], inbox: InboxContract) => string[] }
+const inboxBindings = new Map<string, InboxBinding>(Object.entries({
+  // https://code.claude.com/docs/en/plugins-reference: --plugin-dir loads a plugin, and with it the skill, for this session.
+  claude: { stock: ["claude"], verified: "Claude Code 2.1.336", extend: (argv, inbox) => [...argv, "--plugin-dir", inbox.plugin] },
+  // `pi --help` 1.7.0: --skill <path> loads a skill file or directory.
+  pi: { stock: ["pi"], verified: "Pi 1.7.0", extend: (argv, inbox) => [...argv, "--skill", inbox.skill] },
+  // docs/system-prompt-customization.md at oh-my-pi v19.4.3: a single-line --append-system-prompt value is read as a file
+  // and appended to the system prompt. It takes the place of a discovered APPEND_SYSTEM.md for that run.
+  omp: { stock: ["omp"], verified: "OMP 19.4.3", extend: (argv, inbox) => [...argv, "--append-system-prompt", inbox.contractFile] },
+  // codex-rs config.schema.json at rust-v0.173.0: developer_instructions is inserted as a developer message; -c sets it for this run.
+  codex: { stock: ["codex", "--no-daemon"], verified: "Codex 0.173.0",
+    extend: (argv, inbox) => [...argv, "-c", `developer_instructions=${JSON.stringify(inbox.contract)}`] },
+  // `hermes chat --help` v0.23.6: on a terminal, --query-file seeds the interactive session with the file as its first turn.
+  // Hermes loads skills only from its own folders, so the contract comes as one visible setup turn per named launch.
+  hermes: { stock: ["hermes"], verified: "Hermes v0.23.6", extend: (argv, inbox) =>
+    [...argv[1] === "chat" ? argv : [argv[0], "chat", ...argv.slice(1)], "--query-file", inbox.firstTurn] },
+} satisfies Record<string, InboxBinding>));
+
+/** The binding of a stock launcher on this computer, or null: custom and remote launchers are never trusted to load it. */
+export function inboxBinding(agent: Launcher, machine: string | null) {
+  const binding = inboxBindings.get(agent.key);
+  const stock = binding && agent.run.length === binding.stock.length && binding.stock.every((word, i) => word === agent.run[i]);
+  return stock && machine === null ? binding : null;
+}
+
+/** The launcher versions whose binding was verified, for the dialog to name. */
+export const boundLaunchers = () => [...inboxBindings.values()].map(binding => binding.verified);
+
 export const skillLimit = 8;
 export const validId = (id: string) => /^aa-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id);
 function absolutePath(path: string) {
@@ -190,6 +226,23 @@ export function newLaunch(agent: Launcher, target: Target, choices: Choices, id:
   if (profile.resume) instance.resume = profile.resume;
   return { instance, args: { space: target.space, name: agent.name, folder: target.cwd,
     argv: launchArgv(agent, profile, choices, id, false) } };
+}
+
+/** herdr-core's name rule (0.1.23); Astro also refuses every t+digit name because addresses such as t1f look like that. */
+export function validName(name: string) {
+  if (!/^[a-z0-9][a-z0-9._-]{0,31}$/.test(name) || /^t\d/.test(name)) {
+    throw new Error("Use a name of 1-32 lowercase letters, digits, '.', '_' or '-' that starts with a letter or digit, but not with t and a digit.");
+  }
+}
+
+/** herdr-core starts the agent under a name unique among its live terminals, labelled with its Astro identity, and Herdr shows it as a new tab in the space. */
+export function namedRun(args: { space: string; folder: string; argv: string[] }, name: string, id: string) {
+  validName(name);
+  if (!validId(id)) throw new Error("Invalid Astro agent identity.");
+  // herdr-core never reads a program containing "/" as a template (templates.rs `load`, 0.1.23), and spawns it directly.
+  if (!/^\/[^\n\r]*$/.test(args.argv[0] ?? "")) throw new Error("A named agent needs its launcher's resolved program path.");
+  return ["run", "--bg", "--json", "--no-parent", "--name", name, "--cwd", args.folder,
+    "--label", `herdr.space=${args.space}`, "--label", `astro-agent=${id}`, "--", ...args.argv];
 }
 
 export function resumeLaunch(instance: Instance, agent: Launcher, target: Target) {

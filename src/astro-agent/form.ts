@@ -23,7 +23,7 @@ export function field(title: string, body: NativeElement) {
   return v_flex().gap(5).child(div().font_semibold().child(title)).child(body);
 }
 
-function input(t: Theme, state: InputState, label: string, disabled: boolean) {
+export function input(t: Theme, state: InputState, label: string, disabled: boolean) {
   return Input.new(state).accessibility_label(label).disabled(disabled).tab_index(0).w_full()
     .h(32).px(8).rounded(6).border_1().border_color(t.input).bg(t.background).text_color(t.foreground);
 }

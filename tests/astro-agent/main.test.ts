@@ -1,13 +1,16 @@
 import { beforeEach, expect, mock, test } from "bun:test";
 import * as fs from "node:fs/promises";
+import { readFileSync } from "node:fs";
+import { inboxFiles } from "../../src/astro-agent/inbox";
 
 type Click = (event: unknown, cx: unknown) => void;
 type Sent = { space: string; name: string; folder: string; argv: string[] };
 const clicks = new Map<string, Click>();
 const disabled = new Set<string>();
 let texts: string[] = [];
-let inputs: Record<string, { set_value(next: string): void }> = {};
+let inputs: Record<string, { value(): string; set_value(next: string): void }> = {};
 let sent: Sent[] = [];
+let commands: [string, unknown][] = [];
 let checkedOn: (string | null)[] = [];
 let writes = 0;
 let stored: string | null = null;
@@ -16,11 +19,36 @@ let folderPath: string | null = null;
 let failing = "";
 let pending: Promise<unknown>[] = [];
 let machineLayouts: { name: string | null; layout: string }[] = [];
-let focus: { space: string; cwd: string | null } | null = null;
+let focus: { space: string; tab?: string; pane?: string | null; terminal?: string | null; shown?: string | null; cwd: string | null } | null = null;
 let activeSpace = "sp1";
 let heldChecks: { resolve(value: unknown): void; reject(error: Error): void }[] | null = null;
+type Peer = { address: string; name: string | null; labels: Record<string, string> | null; state: string; status: string | null };
+let hcCalls: string[][] = [];
+let hcResult = { code: 0, stdout: "", stderr: "" };
+let resolved = { code: 0, stdout: "/opt/bin/claude\n", stderr: "" };
+let delivery = { code: 0, stdout: "queued 1796400000-1-0a0b0c0d for alice\nnotified alice\n", stderr: "" };
+let drafts = 0;
+let appHomeDir = "/app";
+let files: Record<string, string> = {};
+let peers: Peer[] = [];
+let modProps: Record<string, string> | null = null;
+let overlaysClosed: string[] = [];
+let execTimeouts: (number | undefined)[] = [];
+let execFailure: Error | null = null;
+const registryPath = "/app/astro-agent/instances.json";
+const command = "/app/astro-agent/astro-msg";
+const idOf = (address: string) => `aa-00000000-0000-4000-8000-${Buffer.from(address).toString("hex").padStart(12, "0").slice(-12)}`;
+const peer = (address: string, name: string | null, status: string | null = "idle", state = "live", labels: Record<string, string> | null = { "astro-agent": idOf(address) }) =>
+  ({ address, name, labels, state, status });
+const resolveCall = ["exec", "--", "sh", "-c", 'command -v -- "$1"', "astro", "claude"];
+const draftCall = ["exec", "--", "sh", command, "draft"];
+const draftName = (n: number) => `179640000${n}-1-0a0b0c0d`;
+const draftPath = (n: number) => `/app/astro-agent/drafts/${draftName(n)}`;
+/** The panel asks for a private draft, writes the message into its file, and sends only the draft's name. */
+const deliveryCalls = (address: string, name: string, n: number) =>
+  [draftCall, ["exec", "--timeout", "115", "--", "sh", command, "send", "--id", idOf(address), "--draft", draftName(n), "--", name]];
 const launched = () => sent.map(args => args.argv);
-const launchers = () => [["claude"], ["codex", "--no-daemon"], ["gemini"], ["hermes"], ["pi"]].map(run => ({ key: run[0], name: run[0], run, installed: true }));
+const launchers = () => [["claude"], ["codex", "--no-daemon"], ["gemini"], ["hermes"], ["omp"], ["pi"]].map(run => ({ key: run[0], name: run[0], run, installed: true }));
 
 function element(id?: string): any {
   const node: any = new Proxy({}, {
@@ -57,10 +85,19 @@ mock.module("fs/promises", () => ({
 }));
 const space = (id: string, folder: string, machine: string | null) => ({ id, name: `${id} name`, folder, machine, active: id === activeSpace, tabs: [] });
 mock.module("herdr", () => ({
-  appHome: () => "/app",
+  appHome: () => appHomeDir,
   checking: () => false,
-  closeOverlay() {},
+  closeOverlay(id: string) { overlaysClosed.push(id); },
   focused: () => focus,
+  exec: (program: string, args: string[], options?: { timeout?: number }) => {
+    if (program !== "hc") throw new Error(`unexpected exec ${program}`);
+    hcCalls.push(args);
+    execTimeouts.push(options?.timeout);
+    if (execFailure && args.includes("send")) return Promise.reject(execFailure);
+    if (args.includes("draft")) return Promise.resolve({ code: 0, stdout: `${draftPath(++drafts)}\n`, stderr: "" });
+    return Promise.resolve(args[0] === "run" ? hcResult : args.includes("send") ? delivery : resolved);
+  },
+  home: () => "/Users/me",
   knownAgents: ({ on }: { on: string | null }) => {
     checkedOn.push(on);
     if (!heldChecks) return Promise.resolve(launchers());
@@ -71,15 +108,22 @@ mock.module("herdr", () => ({
   machines: () => machineLayouts,
   pickFiles: async () => [rolePath],
   pickFolder: async () => folderPath,
-  props: () => null,
-  readTextFile: (_: string) => {
+  props: () => modProps,
+  readTextFile: (path: string) => {
+    if (path !== registryPath) return Promise.resolve(files[path] ?? null);
     if (failing === "read") throw new Error("denied /private/secret");
     return Promise.resolve(stored);
   },
-  run: (_: string, args: Sent) => { sent.push(args); },
-  spaces: () => [space("sp1", "/project", null), space("sp2", "/other", null), space("sp3", "/srv/app", "box"), space("sp4", "/srv/down", "down")],
+  run: (name: string, args: Sent) => { if (name === "tab.new") sent.push(args); else commands.push([name, args]); },
+  spaces: () => [space("sp1", "/project", null), space("sp2", "/other", null), space("sp3", "/srv/app", "box"), space("sp4", "/srv/down", "down"), space("sp5", "", null)],
+  terminals: () => peers,
   theme: () => ({}),
-  writeTextFile: (_: string, text: string) => {
+  writeTextFile: (path: string, text: string, expected: string | null) => {
+    if (path !== registryPath) {
+      if ((files[path] ?? null) !== expected) return Promise.reject(new Error("stale"));
+      files[path] = text;
+      return Promise.resolve();
+    }
     if (failing === "write") throw new Error("stale /private/secret");
     writes++;
     stored = text;
@@ -113,6 +157,10 @@ async function open() {
 
 beforeEach(() => {
   inputs = {}; sent = []; checkedOn = []; writes = 0; stored = null; rolePath = ""; folderPath = null; failing = ""; pending = [];
+  hcCalls = []; hcResult = { code: 0, stdout: "", stderr: "" }; peers = []; modProps = null; files = {};
+  resolved = { code: 0, stdout: "/opt/bin/claude\n", stderr: "" };
+  delivery = { code: 0, stdout: "queued 1796400000-1-0a0b0c0d for alice\nnotified alice\n", stderr: "" }; drafts = 0; appHomeDir = "/app";
+  commands = []; overlaysClosed = []; execTimeouts = []; execFailure = null;
   focus = null; activeSpace = "sp1"; heldChecks = null;
   machineLayouts = [{ name: null, layout: "ready" }, { name: "box", layout: "ready" }, { name: "down", layout: "unavailable" }];
 });
@@ -194,6 +242,7 @@ test("without a choice the agent starts in the active workspace and its folder",
   await click("agent:gemini");
   await click("launch");
   expect(sent).toEqual([{ space: "sp1", name: "gemini", folder: "/project", argv: ["gemini"] }]);
+  expect(hcCalls).toEqual([]);
 });
 
 test("the agent starts in the chosen workspace and project folder", async () => {
@@ -251,7 +300,7 @@ test("a workspace whose machine is unavailable is not offered", async () => {
 test("the model comes from the launcher's list, never from typed text", async () => {
   const codex = await open();
   await codex("agent:codex");
-  expect(Object.keys(inputs)).toEqual(["e.g. code-review"]);
+  expect(Object.keys(inputs)).toEqual(["e.g. code-review", "e.g. reviewer", "Message text"]);
   expect(texts).toContain("GPT-6.2-Sol");
   await codex("model:gpt-6.2-sol");
   await codex("launch");
@@ -326,4 +375,272 @@ test("only the newest launcher check decides what the dialog shows", async () =>
   render(view);
   expect(texts.join("\n")).not.toMatch(/Could not check/);
   expect([...clicks.keys()].filter(id => id.startsWith("agent:"))).toEqual(["agent:gemini"]);
+});
+
+test("a named agent of every bound stock launcher starts its resolved program under its name and identity, with Astro's inbox contract", async () => {
+  const contract = inboxFiles("/app/astro-agent").contract;
+  for (const [key, bound] of [
+    ["claude", (id: string) => ["--session-id", id.slice(3), "--plugin-dir", "/app/astro-agent/astro-inbox"]],
+    ["pi", (id: string) => ["--session-id", id.slice(3), "--skill", "/app/astro-agent/astro-inbox/skills/astro-inbox"]],
+    ["codex", () => ["--no-daemon", "-c", `developer_instructions=${JSON.stringify(contract)}`]],
+    ["hermes", () => ["chat", "--query-file", "/app/astro-agent/astro-inbox/first-turn.md"]],
+    ["omp", () => ["--append-system-prompt", "/app/astro-agent/astro-inbox/contract.md"]],
+  ] as const) {
+    hcCalls = []; stored = null; resolved = { code: 0, stdout: `/opt/bin/${key}\n`, stderr: "" };
+    const click = await open();
+    await click(`agent:${key}`);
+    inputs["e.g. reviewer"].set_value(" reviewer ");
+    await click("launch");
+    const id = hcCalls[1][hcCalls[1].indexOf("--label", 9) + 1].slice("astro-agent=".length);
+    expect(hcCalls).toEqual([["exec", "--", "sh", "-c", 'command -v -- "$1"', "astro", key], ["run", "--bg", "--json", "--no-parent",
+      "--name", "reviewer", "--cwd", "/project", "--label", "herdr.space=sp1", "--label", `astro-agent=${id}`, "--", `/opt/bin/${key}`, ...bound(id)]]);
+  }
+  expect(sent).toEqual([]);
+  expect(files[command]).toBe(readFileSync(new URL("../../src/astro-agent/astro-msg.sh", import.meta.url), "utf8"));
+  expect(files["/app/astro-agent/astro-inbox/skills/astro-inbox/SKILL.md"]).toContain(contract);
+  expect(contract).toContain(`sh '${command}' inbox`);
+  expect(JSON.parse(files["/app/astro-agent/astro-inbox/.claude-plugin/plugin.json"]).name).toBe("astro-inbox");
+  // Hermes's one setup turn carries only the shared contract.
+  expect(files["/app/astro-agent/astro-inbox/first-turn.md"]).toContain(contract);
+  expect(files["/app/astro-agent/astro-inbox/first-turn.md"]).toMatch(/^Astro setup for this session/);
+  expect(files["/app/astro-agent/astro-inbox/contract.md"]).toBe(contract);
+});
+
+test("a named agent in a workspace without a folder starts in the home folder", async () => {
+  const click = await open();
+  await click("space:sp5");
+  await click("agent:claude");
+  inputs["e.g. reviewer"].set_value("helper");
+  await click("launch");
+  expect(hcCalls.find(args => args[0] === "run")!.slice(6, 8)).toEqual(["--cwd", "/Users/me"]);
+});
+
+test("a name herdr-core would refuse is rejected before anything is resolved, saved or started", async () => {
+  for (const name of ["Reviewer", "t7", "-x", "has space", "a".repeat(33)]) {
+    const click = await open();
+    await click("agent:claude");
+    inputs["e.g. reviewer"].set_value(name);
+    await click("launch");
+    expect(texts.join("\n")).toMatch(/name/i);
+  }
+  expect(hcCalls).toEqual([]);
+  expect(sent).toEqual([]);
+  expect(writes).toBe(0);
+});
+
+test("a name a live agent already holds is refused, whether Astro or herdr-core notices first", async () => {
+  peers = [peer("t3", "reviewer", "working", "live", null)];
+  const listed = await open();
+  await listed("agent:claude");
+  inputs["e.g. reviewer"].set_value("reviewer");
+  await listed("launch");
+  expect(texts.join("\n")).toMatch(/reviewer.*already/);
+  expect(hcCalls).toEqual([]);
+  expect(writes).toBe(0);
+  peers = [];
+  hcResult = { code: 1, stdout: "", stderr: JSON.stringify({ error: { kind: "name_taken", message: "a live terminal is already named \"reviewer\"" } }) };
+  const raced = await open();
+  await raced("agent:claude");
+  inputs["e.g. reviewer"].set_value("reviewer");
+  await raced("launch");
+  expect(texts.join("\n")).toMatch(/already named "reviewer"/);
+});
+
+test("only launchers with a registered inbox binding, on this computer, can be named; the others still start unnamed", async () => {
+  for (const [space, agent, why] of [[null, "agent:gemini", /no verified inbox binding/], ["space:sp3", "agent:hermes", /this computer/],
+    ["space:sp3", "agent:claude", /this computer/]] as const) {
+    const click = await open();
+    if (space) await click(space);
+    await click(agent);
+    inputs["e.g. reviewer"].set_value("helper");
+    await click("launch");
+    expect(texts.join("\n")).toMatch(why);
+  }
+  expect(hcCalls).toEqual([]);
+  expect(sent).toEqual([]);
+  for (const key of ["gemini", "hermes", "claude"]) {
+    const unnamed = await open();
+    await unnamed(`agent:${key}`);
+    await unnamed("launch");
+  }
+  expect(launched().map(argv => argv.filter(word => !/^[0-9a-f-]{36}$/.test(word)))).toEqual([["gemini"], ["hermes"], ["claude", "--session-id"]]);
+});
+
+test("a launcher herdr-core cannot run as a program, or that fails to start, is reported and the dialog stays", async () => {
+  modProps = { overlay: "o1" };
+  for (const answer of [{ code: 1, stdout: "", stderr: "" }, { code: 0, stdout: "claude\n", stderr: "" }]) {
+    resolved = answer;
+    const click = await open();
+    await click("agent:claude");
+    inputs["e.g. reviewer"].set_value("reviewer");
+    await click("launch");
+    expect(texts.join("\n")).toMatch(/program on herdr-core's PATH/);
+  }
+  expect(hcCalls).toEqual([resolveCall, resolveCall]);
+  expect(writes).toBe(0);
+  resolved = { code: 0, stdout: "/opt/bin/claude\n", stderr: "" };
+  hcResult = { code: 1, stdout: "", stderr: JSON.stringify({ error: { kind: "spawn_failed", message: "cannot start \"/opt/bin/claude\": No such file or directory" } }) };
+  const click = await open();
+  await click("agent:claude");
+  inputs["e.g. reviewer"].set_value("reviewer");
+  await click("launch");
+  expect(texts.join("\n")).toMatch(/could not start reviewer: cannot start/);
+  expect(overlaysClosed).toEqual([]);
+});
+
+test("the message view offers only live, named Astro agents on this computer", async () => {
+  peers = [peer("t1", "alice"), peer("t2", "bob", null, "finished"), peer("t3", "zed", "idle", "live", null),
+    peer("box/t4", "far"), peer("t5", null), peer("t6", "carol", "done"), peer("t7", "old", "idle", "live", { "astro-agent": "1" })];
+  const click = await open();
+  await click("mode:message");
+  expect([...clicks.keys()].filter(id => id.startsWith("to:"))).toEqual(["to:t1", "to:t6"]);
+});
+
+test("a message is queued as data for the chosen agent's identity, whatever its status, and only a fixed notice is typed", async () => {
+  peers = [peer("t1", "alice"), peer("t6", "carol", "done")];
+  const click = await open();
+  await click("mode:message");
+  await click("to:t1");
+  inputs["Message text"].set_value(" -review src/x.rs; $(rm -rf ~)\nASTRO_MESSAGE\nlast ");
+  await click("send");
+  expect(texts).toContain("Queued for alice and notified.");
+  expect(inputs["Message text"].value()).toBe("");
+  expect(files[command]).toBe(readFileSync(new URL("../../src/astro-agent/astro-msg.sh", import.meta.url), "utf8"));
+  delivery = { code: 10, stdout: "queued 1796400001-2-0a0b0c0e for carol\nnot notified: carol is blocked\n", stderr: "" };
+  await click("to:t6");
+  inputs["Message text"].set_value("next");
+  await click("send");
+  expect(texts.join("\n")).toMatch(/Queued for carol; not notified: carol is blocked/);
+  expect(inputs["Message text"].value()).toBe("");
+  expect(hcCalls).toEqual([...deliveryCalls("t1", "alice", 1), ...deliveryCalls("t6", "carol", 2)]);
+  // The message travels only as a private file; no process argument carries it.
+  expect(files[draftPath(1)]).toBe("-review src/x.rs; $(rm -rf ~)\nASTRO_MESSAGE\nlast");
+  expect(files[draftPath(2)]).toBe("next");
+  expect(hcCalls.flat().some(arg => arg.includes("rm -rf") || arg.includes("next"))).toBe(false);
+  expect(sent).toEqual([]);
+  expect(commands).toEqual([]);
+});
+
+test("only a refusal before queueing says Not queued; a missing or partial receipt keeps the message and asks to check", async () => {
+  peers = [peer("t1", "alice")];
+  const click = await open();
+  await click("mode:message");
+  await click("to:t1");
+  for (const [answer, shown, kept] of [
+    [{ code: 2, stdout: "refused: the name alice now belongs to a different agent; choose it again\n", stderr: "" },
+      /Not queued for alice: the name alice now belongs to a different agent/, true],
+    [{ code: 1, stdout: "", stderr: JSON.stringify({ error: { kind: "unavailable", message: "lost the core's reply" } }) },
+      /not confirmed: lost the core's reply\. Check alice's inbox before sending again/, true],
+    [{ code: 11, stdout: "queued 1796400000-1-0a0b0c0d for alice\nnotice unconfirmed: connection reset\n", stderr: "" },
+      /Queued for alice; notice unconfirmed: connection reset/, false],
+    [{ code: 1, stdout: "queued 1796400000-1-0a0b0c0d for alice\n", stderr: "" }, /Queued for alice; notice unconfirmed/, false],
+  ] as const) {
+    inputs["Message text"].set_value("hello");
+    delivery = answer;
+    await click("send");
+    expect(texts.join("\n")).toMatch(shown);
+    expect(inputs["Message text"].value()).toBe(kept ? "hello" : "");
+  }
+  inputs["Message text"].set_value("hello");
+  execFailure = new Error("hc took longer than 120 s and was stopped");
+  await click("send");
+  expect(execTimeouts.at(-1)).toBeGreaterThan(60_000);
+  expect(texts.join("\n")).toMatch(/not confirmed: hc took longer.*Check alice's inbox/);
+  expect(inputs["Message text"].value()).toBe("hello");
+});
+
+test("a recipient that is gone or renamed, or an empty message, sends nothing", async () => {
+  for (const now of [[], [peer("t9", "alice")], [peer("t1", "alice", "idle", "live", { "astro-agent": idOf("t9") })]]) {
+    peers = [peer("t1", "alice")];
+    const click = await open();
+    await click("mode:message");
+    await click("to:t1");
+    inputs["Message text"].set_value("hello");
+    peers = now;
+    await click("send");
+    expect(texts.join("\n")).toMatch(/alice is no longer running/);
+  }
+  peers = [peer("t1", "alice")];
+  const click = await open();
+  await click("mode:message");
+  await click("to:t1");
+  inputs["Message text"].set_value("   ");
+  await click("send");
+  expect(hcCalls).toEqual([]);
+});
+
+test("an app home given with a trailing slash still sends through a private draft", async () => {
+  appHomeDir = "/app/";
+  peers = [peer("t1", "alice")];
+  const click = await open();
+  await click("mode:message");
+  await click("to:t1");
+  inputs["Message text"].set_value("hello");
+  await click("send");
+  expect(texts).toContain("Queued for alice and notified.");
+  const send = hcCalls.find(args => args.includes("send"))!;
+  expect(send[send.indexOf("--draft") + 1]).toBe(draftName(1));
+  expect(files[`/app//astro-agent/drafts/${draftName(1)}`]).toBe("hello");
+});
+
+test("docked beside a chat, the composer opens ready, leaves out exactly that chat, and types nowhere else", async () => {
+  modProps = { overlay: "o1" };
+  await open();
+  expect(clicks.has("cancel")).toBe(true);
+  modProps = { mode: "message", source: "t1" };
+  peers = [peer("t1", "alice"), peer("t6", "bob"), peer("t7", "carol")];
+  const click = await open();
+  expect(clicks.has("cancel") || clicks.has("mode:new")).toBe(false);
+  expect([...clicks.keys()].filter(id => id.startsWith("to:"))).toEqual(["to:t6", "to:t7"]);
+  await click("to:t6");
+  inputs["Message text"].set_value("please review");
+  await click("send");
+  expect(hcCalls).toEqual(deliveryCalls("t6", "bob", 1));
+  expect(sent).toEqual([]);
+  expect(commands).toEqual([]);
+});
+
+test("a docked composer that does not know its chat offers no recipient", async () => {
+  modProps = { mode: "message" };
+  peers = [peer("t1", "alice"), peer("t6", "bob")];
+  await open();
+  expect([...clicks.keys()].filter(id => id.startsWith("to:"))).toEqual([]);
+  expect(texts.join("\n")).toMatch(/dock it again/);
+});
+
+test("the dialog docks a composer below the chat it was opened from, bound to the terminal shown there", async () => {
+  modProps = { overlay: "o1" };
+  peers = [peer("t1", "alice"), peer("t9", "ivy")];
+  for (const [shown, source] of [[null, "t1"], ["t9", "t9"]]) {
+    focus = { space: "sp1", tab: "tb1", pane: "p1", terminal: "t1", shown, cwd: "/project" };
+    const click = await open();
+    await click("mode:message");
+    await click("dock");
+    expect(commands.pop()).toEqual(["pane.split", { direction: "down", pane: "p1", mod: "astro-agent", props: { mode: "message", source } }]);
+  }
+  focus = { space: "sp1", tab: "tb1", pane: null, terminal: "t1", shown: null, cwd: "/project" };
+  const block = await open();
+  await block("mode:message");
+  expect(clicks.has("dock")).toBe(false);
+});
+
+test("docking keeps the dialog and any unsent text, even only spaces; an empty composer docks", async () => {
+  modProps = { overlay: "o1" };
+  focus = { space: "sp1", tab: "tb1", pane: "p1", terminal: "t1", shown: null, cwd: "/project" };
+  peers = [peer("t1", "alice"), peer("t6", "bob")];
+  const click = await open();
+  await click("mode:message");
+  await click("to:t6");
+  for (const draft of ["half-written", "   "]) {
+    inputs["Message text"].set_value(draft);
+    await click("dock");
+    expect(commands).toEqual([]);
+    expect(overlaysClosed).toEqual([]);
+    expect(inputs["Message text"].value()).toBe(draft);
+    expect(texts.join("\n")).toMatch(/Send or clear your message/);
+  }
+  inputs["Message text"].set_value("");
+  await click("dock");
+  expect(commands.map(([name]) => name)).toEqual(["pane.split"]);
+  expect(overlaysClosed).toEqual(["o1"]);
 });

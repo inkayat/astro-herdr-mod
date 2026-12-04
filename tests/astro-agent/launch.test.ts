@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { capabilities, newLaunch, resumeLaunch, type Choices, type Instance } from "../../src/astro-agent/launch";
+import { capabilities, inboxBinding, namedRun, newLaunch, resumeLaunch, type Choices, type Instance } from "../../src/astro-agent/launch";
 
 const id = "aa-12345678-8123-4567-8123-123456789abc";
 const target = { space: "sp1", cwd: "/work/it's $sample", machine: null };
@@ -109,4 +109,45 @@ test("saved Claude and Pi sessions resume by exact ID, never by latest or create
   expect(() => resumeLaunch(saved, pi, { ...target, machine: "other" })).toThrow(/resume/i);
   const codex = agent("codex", ["codex", "--no-daemon"]);
   expect(() => resumeLaunch(newLaunch(codex, target, defaults, id).instance, codex, target)).toThrow(/resume/i);
+});
+
+describe("named launches", () => {
+  const args = { space: "sp1", name: "claude", folder: "/work/it's $sample", argv: ["/opt/bin/claude", "--model", "sonnet"] };
+
+  test("herdr-core gets the name, identity, space, folder and the program's own argv as separate arguments", () => {
+    expect(namedRun(args, "reviewer", id)).toEqual(["run", "--bg", "--json", "--no-parent", "--name", "reviewer", "--cwd", "/work/it's $sample",
+      "--label", "herdr.space=sp1", "--label", `astro-agent=${id}`, "--", "/opt/bin/claude", "--model", "sonnet"]);
+    expect(namedRun(args, "a".repeat(32), id)).toContain("a".repeat(32));
+  });
+
+  test("a name herdr-core refuses or reads as a terminal ID never produces a plan", () => {
+    for (const name of ["", "Reviewer", "t7", "t1f", "-x", ".x", "_x", "has space", "a".repeat(33)]) {
+      expect(() => namedRun(args, name, id)).toThrow(/name/i);
+    }
+  });
+
+  test("only a resolved program path, which herdr-core never reads as a template, starts a named agent", () => {
+    for (const program of ["claude", "./claude", "-", "", "/opt/bin/claude\n/x"]) {
+      expect(() => namedRun({ ...args, argv: [program, "--model", "sonnet"] }, "ok", id)).toThrow(/program/);
+    }
+    expect(() => namedRun(args, "ok", "aa-1")).toThrow(/identity/);
+  });
+});
+
+test("only a stock launcher with a registered inbox binding, on this computer, can be named", () => {
+  const inbox = { plugin: "/a/astro-inbox", skill: "/a/astro-inbox/skills/astro-inbox", contract: "the contract", firstTurn: "/a/astro-inbox/first-turn.md",
+    contractFile: "/a/astro-inbox/contract.md" };
+  const extend = (key: string, argv: string[]) => inboxBinding(stock(key), null)?.extend(argv, inbox);
+  expect(extend("claude", ["/opt/claude", "--session-id", "x"])).toEqual(["/opt/claude", "--session-id", "x", "--plugin-dir", "/a/astro-inbox"]);
+  expect(extend("pi", ["/opt/pi"])).toEqual(["/opt/pi", "--skill", "/a/astro-inbox/skills/astro-inbox"]);
+  expect(extend("codex", ["/opt/codex", "--no-daemon"])).toEqual(["/opt/codex", "--no-daemon", "-c", 'developer_instructions="the contract"']);
+  // Hermes reads --query-file only in its chat command, which an effort or skill choice already selects.
+  expect(extend("hermes", ["/opt/hermes"])).toEqual(["/opt/hermes", "chat", "--query-file", "/a/astro-inbox/first-turn.md"]);
+  expect(extend("hermes", ["/opt/hermes", "chat", "--reasoning", "high"]))
+    .toEqual(["/opt/hermes", "chat", "--reasoning", "high", "--query-file", "/a/astro-inbox/first-turn.md"]);
+  expect(extend("omp", ["/opt/omp"])).toEqual(["/opt/omp", "--append-system-prompt", "/a/astro-inbox/contract.md"]);
+  expect(inboxBinding(agent("omp", ["omp", "--profile", "work"]), null)).toBeNull();
+  for (const key of ["gemini", "opencode", "a-future-launcher", "toString", "__proto__"]) expect(inboxBinding(stock(key), null)).toBeNull();
+  expect(inboxBinding(agent("claude", ["claude", "--dangerously-skip-permissions"]), null)).toBeNull();
+  expect(inboxBinding(stock("claude"), "box")).toBeNull();
 });

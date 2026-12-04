@@ -8,6 +8,7 @@ const disabled = new Set<string>();
 let texts: string[] = [];
 let inputs: Record<string, { value(): string; set_value(next: string): void }> = {};
 let sent: Sent[] = [];
+let commands: [string, unknown][] = [];
 let checkedOn: (string | null)[] = [];
 let writes = 0;
 let stored: string | null = null;
@@ -16,7 +17,7 @@ let folderPath: string | null = null;
 let failing = "";
 let pending: Promise<unknown>[] = [];
 let machineLayouts: { name: string | null; layout: string }[] = [];
-let focus: { space: string; tab?: string; cwd: string | null } | null = null;
+let focus: { space: string; tab?: string; pane?: string | null; terminal?: string | null; shown?: string | null; cwd: string | null } | null = null;
 let activeSpace = "sp1";
 let heldChecks: { resolve(value: unknown): void; reject(error: Error): void }[] | null = null;
 type Peer = { address: string; name: string | null; labels: Record<string, string> | null; state: string; status: string | null };
@@ -24,7 +25,6 @@ let hcCalls: string[][] = [];
 let hcResult = { code: 0, stdout: "", stderr: "" };
 let peers: Peer[] = [];
 let modProps: Record<string, string> | null = null;
-let paneList: { pane: string; tab: string; terminal: string | null }[] = [];
 let templateNames: string[] = [];
 let execTimeouts: (number | undefined)[] = [];
 let execFailure: Error | null = null;
@@ -93,12 +93,11 @@ mock.module("herdr", () => ({
   pickFiles: async () => [rolePath],
   pickFolder: async () => folderPath,
   props: () => modProps,
-  panes: () => paneList,
   readTextFile: (_: string) => {
     if (failing === "read") throw new Error("denied /private/secret");
     return Promise.resolve(stored);
   },
-  run: (_: string, args: Sent) => { sent.push(args); },
+  run: (name: string, args: Sent) => { if (name === "tab.new") sent.push(args); else commands.push([name, args]); },
   spaces: () => [space("sp1", "/project", null), space("sp2", "/other", null), space("sp3", "/srv/app", "box"), space("sp4", "/srv/down", "down"), space("sp5", "", null)],
   terminals: () => peers,
   theme: () => ({}),
@@ -137,7 +136,7 @@ async function open() {
 beforeEach(() => {
   inputs = {}; sent = []; checkedOn = []; writes = 0; stored = null; rolePath = ""; folderPath = null; failing = ""; pending = [];
   hcCalls = []; hcResult = { code: 0, stdout: "", stderr: "" }; peers = []; modProps = null;
-  paneList = []; templateNames = []; execTimeouts = []; execFailure = null;
+  commands = []; templateNames = []; execTimeouts = []; execFailure = null;
   focus = null; activeSpace = "sp1"; heldChecks = null;
   machineLayouts = [{ name: null, layout: "ready" }, { name: "box", layout: "ready" }, { name: "down", layout: "unavailable" }];
 });
@@ -464,39 +463,62 @@ test("an empty message is not sent, and a refusal from herdr-core is shown, not 
   hcResult = { code: 10, stdout: "", stderr: JSON.stringify({ error: { kind: "status_mismatch", message: "t1 is working, not idle" } }) };
   inputs["Message text"].set_value("hello");
   await click("send");
-  expect(texts.join("\n")).toMatch(/t1 is working, not idle/);
+  expect(texts.join("\n")).toMatch(/Not sent to alice: t1 is working, not idle/);
   expect(texts).not.toContain("Sent to alice.");
 });
 
-test("docked beside a chat, the composer opens ready and leaves that chat's input alone", async () => {
+test("docked beside a chat, the composer opens ready, leaves out exactly that chat, and types nowhere else", async () => {
   modProps = { overlay: "o1" };
   await open();
   expect(clicks.has("cancel")).toBe(true);
-  modProps = { mode: "message" };
-  focus = { space: "sp1", cwd: "/project" };
-  peers = [peer("t1", "alice"), peer("t6", "bob")];
+  modProps = { mode: "message", source: "t1" };
+  peers = [peer("t1", "alice"), peer("t6", "bob"), peer("t7", "carol")];
   const click = await open();
   expect(clicks.has("cancel") || clicks.has("mode:new")).toBe(false);
+  expect([...clicks.keys()].filter(id => id.startsWith("to:"))).toEqual(["to:t6", "to:t7"]);
   await click("to:t6");
   inputs["Message text"].set_value("please review");
   await click("send");
   expect(hcCalls).toEqual([["send", "--json", "--if", "idle", "--", "t6", "please review"]]);
   expect(sent).toEqual([]);
+  expect(commands).toEqual([]);
 });
 
-test("docked beside a chat, the composer never offers or sends to an agent in that chat's tab", async () => {
+test("a docked composer that does not know its chat offers no recipient", async () => {
   modProps = { mode: "message" };
-  focus = { space: "sp1", tab: "tb1", cwd: null };
-  paneList = [{ pane: "p1", tab: "tb1", terminal: "t1" }, { pane: "p2", tab: "tb1", terminal: null }, { pane: "p6", tab: "tb2", terminal: "t6" }];
   peers = [peer("t1", "alice"), peer("t6", "bob")];
+  await open();
+  expect([...clicks.keys()].filter(id => id.startsWith("to:"))).toEqual([]);
+  expect(texts.join("\n")).toMatch(/dock it again/);
+});
+
+test("the dialog docks a composer below the chat it was opened from, bound to the terminal shown there", async () => {
+  modProps = { overlay: "o1" };
+  peers = [peer("t1", "alice"), peer("t9", "ivy")];
+  for (const [shown, source] of [[null, "t1"], ["t9", "t9"]]) {
+    focus = { space: "sp1", tab: "tb1", pane: "p1", terminal: "t1", shown, cwd: "/project" };
+    const click = await open();
+    await click("mode:message");
+    await click("dock");
+    expect(commands.pop()).toEqual(["pane.split", { direction: "down", pane: "p1", mod: "astro-agent", props: { mode: "message", source } }]);
+  }
+  focus = { space: "sp1", tab: "tb1", pane: null, terminal: "t1", shown: null, cwd: "/project" };
+  const block = await open();
+  await block("mode:message");
+  expect(clicks.has("dock")).toBe(false);
+});
+
+test("a send herdr-core may already have typed is reported as unconfirmed, not as not sent", async () => {
+  peers = [peer("t1", "alice")];
   const click = await open();
-  expect([...clicks.keys()].filter(id => id.startsWith("to:"))).toEqual(["to:t6"]);
-  await click("to:t6");
-  inputs["Message text"].set_value("hi");
-  paneList = [{ pane: "p1", tab: "tb1", terminal: "t1" }, { pane: "p6", tab: "tb1", terminal: "t6" }];
+  await click("mode:message");
+  await click("to:t1");
+  inputs["Message text"].set_value("hello");
+  hcResult = { code: 1, stdout: "", stderr: JSON.stringify({ error: { kind: "unavailable", message: "lost the core's reply" } }) };
   await click("send");
-  expect(texts.join("\n")).toMatch(/bob.*this chat/);
-  expect(hcCalls).toEqual([]);
+  expect(texts.join("\n")).toMatch(/not confirmed.*Check alice/);
+  expect(texts.join("\n")).not.toMatch(/Not sent/);
+  expect(inputs["Message text"].value()).toBe("hello");
 });
 
 test("a send outlasts herdr-core's default 60 s draft hold, and an unanswered send keeps the message", async () => {
@@ -514,12 +536,12 @@ test("a send outlasts herdr-core's default 60 s draft hold, and an unanswered se
 });
 
 test("a launcher that shares a herdr-core template's name cannot be named; unnamed launches are unchanged", async () => {
-  templateNames = ["claude", "reviewer"];
+  templateNames = ["Claude", "reviewer"];
   const named = await open();
   await named("agent:claude");
   inputs["e.g. reviewer"].set_value("lead");
   await named("launch");
-  expect(texts.join("\n")).toMatch(/template.*claude/);
+  expect(texts.join("\n")).toMatch(/template.*claude/i);
   expect(hcCalls).toEqual([["templates", "--json"]]);
   expect(writes).toBe(0);
   const unnamed = await open();

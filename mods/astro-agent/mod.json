@@ -3,7 +3,6 @@
   "title": "Astro Agent",
   "overlay": { "kind": "dialog", "modal": true, "width": 600, "height": 0.85 },
   "palette": [
-    { "title": "Astro Agent: create or message", "command": "mod.open", "args": { "name": "astro-agent" }, "words": "agent create launch resume provider model workspace project name tag message send" },
-    { "title": "Message an Astro Agent from this chat", "command": "pane.split", "args": { "direction": "down", "mod": "astro-agent", "props": { "mode": "message" } }, "words": "agent message send tag mention name chat composer" }
+    { "title": "Astro Agent: create or message", "command": "mod.open", "args": { "name": "astro-agent" }, "words": "agent create launch resume provider model workspace project name tag message send chat dock" }
   ]
 }

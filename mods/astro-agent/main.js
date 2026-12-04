@@ -4,7 +4,7 @@ import { randomUUID } from "crypto";
 import { exists } from "fs/promises";
 import { View, div as div2 } from "gpui-kit";
 import { InputState, h_flex as h_flex2, v_flex as v_flex2 } from "gpui-base";
-import { appHome, checking, closeOverlay, exec, focused, home, knownAgents, machines, panes, pickFiles, pickFolder, props, readTextFile, run, spaces, terminals, theme, writeTextFile } from "herdr";
+import { appHome, checking, closeOverlay, exec, focused, home, knownAgents, machines, pickFiles, pickFolder, props, readTextFile, run, spaces, terminals, theme, writeTextFile } from "herdr";
 
 // src/astro-agent/form.ts
 import { div } from "gpui-kit";
@@ -352,14 +352,15 @@ var defaults = { model: "", effort: "", skills: [], roleRef: "", memories: false
 var ready = (space) => machines().some((machine) => machine.name === space.machine && machine.layout === "ready");
 var astroAgents = () => terminals().filter((terminal) => terminal.state === "live" && typeof terminal.name === "string" && terminal.labels?.["astro-agent"] && !String(terminal.address).includes("/"));
 var sendLimit = 120000;
-function hcError({ code, stderr }) {
+function hcFailure({ code, stderr }) {
   try {
-    const message = JSON.parse(stderr)?.error?.message;
-    if (typeof message === "string")
-      return message;
+    const error = JSON.parse(stderr)?.error;
+    if (typeof error?.message === "string")
+      return { kind: String(error.kind ?? ""), message: error.message };
   } catch {}
-  return stderr.trim() || `hc exited with code ${code}.`;
+  return { kind: "", message: stderr.trim() || `hc exited with code ${code}.` };
 }
+var looseName = (name) => name.normalize("NFC").toLowerCase();
 
 class AstroAgent extends View {
   handle;
@@ -380,7 +381,8 @@ class AstroAgent extends View {
   busy = false;
   closed = false;
   docked = false;
-  sourceTab = null;
+  source = null;
+  origin = null;
   loadingError = "";
   storeError = "";
   actionError = "";
@@ -392,10 +394,16 @@ class AstroAgent extends View {
     this.agentName = InputState.new({ placeholder: "e.g. reviewer" });
     this.messageText = InputState.new({ placeholder: "Message text" });
     this.messageText.on("submit", (_, cx) => this.send(cx));
-    this.docked = props()?.mode === "message";
+    const given = props();
+    this.docked = given?.mode === "message";
     if (this.docked) {
       this.mode = "message";
-      this.sourceTab = focused()?.tab ?? null;
+      this.source = typeof given.source === "string" ? given.source : null;
+    } else {
+      const focus = focused();
+      const address = focus?.shown ?? focus?.terminal;
+      if (focus?.pane && address)
+        this.origin = { pane: focus.pane, address };
     }
     if (checking())
       return;
@@ -541,11 +549,11 @@ class AstroAgent extends View {
           templates = JSON.parse(listed.stdout)?.templates;
         } catch {}
         if (listed.code !== 0 || !Array.isArray(templates))
-          throw new Error(`Herdr could not list herdr-core templates: ${hcError(listed)}`);
+          throw new Error(`Herdr could not list herdr-core templates: ${hcFailure(listed).message}`);
         const program = launch.args.argv[0];
-        if (templates.some((template) => template?.name === program)) {
-          throw new Error(`A herdr-core template is named ${program}, so herdr-core would start that template instead. Launch it unnamed, or rename the template.`);
-        }
+        const clash = templates.find((template) => typeof template?.name === "string" && looseName(template.name) === looseName(program));
+        if (clash)
+          throw new Error(`herdr-core would start its template ${clash.name} instead of ${program}. Rename that template to start ${program} under a name.`);
       }
       await this.checkFiles(agent, target, choices);
       if (this.closed)
@@ -564,7 +572,7 @@ class AstroAgent extends View {
       if (named) {
         const result = await exec("hc", named);
         if (result.code !== 0)
-          throw new Error(`Herdr could not start ${name}: ${hcError(result)}`);
+          throw new Error(`Herdr could not start ${name}: ${hcFailure(result).message}`);
       } else {
         run("tab.new", launch.args);
       }
@@ -583,8 +591,6 @@ class AstroAgent extends View {
       const peer = astroAgents().find((agent) => agent.address === to.address && agent.name === to.name);
       if (!peer)
         throw new Error(`${to.name} is no longer running. Choose a live agent.`);
-      if (this.inSourceTab(peer.address))
-        throw new Error(`${to.name} is in this chat's tab. Message it in its own conversation.`);
       const status = peer.status;
       if (status !== "idle" && status !== "working") {
         throw new Error(`${to.name} is ${status ?? "not reporting a status"}. Astro sends only to an idle or working agent, which herdr-core rechecks as it types.`);
@@ -593,25 +599,32 @@ class AstroAgent extends View {
       try {
         result = await exec("hc", ["send", "--json", "--if", status, "--", peer.address, text], { timeout: sendLimit });
       } catch (error) {
-        throw new Error(`${error.message}. Check ${to.name}'s conversation before sending again.`);
+        throw new Error(`Delivery to ${to.name} not confirmed: ${error.message}. Check ${to.name}'s conversation before sending again.`);
       }
-      if (result.code !== 0)
-        throw new Error(`Not sent to ${to.name}: ${hcError(result)}`);
+      if (result.code !== 0) {
+        const { kind, message } = hcFailure(result);
+        throw new Error(["not_found", "finished", "blocked", "status_mismatch", "invalid_params", "usage"].includes(kind) ? `Not sent to ${to.name}: ${message}` : `Delivery to ${to.name} not confirmed: ${message}. Check ${to.name}'s conversation before sending again.`);
+      }
       this.messageText.set_value("");
       this.sentNote = `Sent to ${to.name}.`;
     });
   }
-  inSourceTab(address) {
-    return this.sourceTab !== null && panes().some((pane) => pane.tab === this.sourceTab && pane.terminal === address);
+  dock() {
+    const origin = this.origin;
+    if (!origin || this.busy)
+      return;
+    run("pane.split", { direction: "down", pane: origin.pane, mod: "astro-agent", props: { mode: "message", source: origin.address } });
+    this.dismiss();
   }
   messageView(t) {
-    const agents = astroAgents().filter((agent) => !this.inSourceTab(agent.address));
+    const agents = this.docked && !this.source ? [] : astroAgents().filter((agent) => agent.address !== this.source);
+    const origin = this.origin;
     return v_flex2().gap(12).child(field("To", agents.length ? h_flex2().flex_wrap().gap(5).children(agents.map((agent) => button(t, `to:${agent.address}`, `${agent.name} · ${agent.status ?? "no status"}`, (cx) => {
       this.recipient = { address: agent.address, name: agent.name };
       this.sentNote = "";
       this.actionError = "";
       cx.notify();
-    }, { disabled: this.busy, selected: this.recipient?.address === agent.address }))) : note(t, "No named Astro Agent is running on this computer. Give an agent a name when you create it."))).child(field("Message", v_flex2().gap(5).child(input(t, this.messageText, "Message text", this.busy)).child(note(t, `Herdr types it into that agent's conversation and presses Enter, after any draft you are typing there. Agents send the same way: hc send <name> "<text>".`)))).when(this.sentNote, (el) => el.child(note(t, this.sentNote)));
+    }, { disabled: this.busy, selected: this.recipient?.address === agent.address }))) : note(t, this.docked && !this.source ? "This composer does not know which chat it was opened from, so it offers no one. Close it and dock it again from Astro Agent: Message an agent." : "No named Astro Agent is running on this computer. Give an agent a name when you create it."))).child(field("Message", v_flex2().gap(5).child(input(t, this.messageText, "Message text", this.busy)).child(note(t, "Herdr types it into that agent's conversation and presses Enter, after any draft you are typing there.")))).when(this.sentNote, (el) => el.child(note(t, this.sentNote))).when(!this.docked && origin, (el) => el.child(h_flex2().child(button(t, "dock", `Dock below ${terminals().find((terminal) => terminal.address === origin.address)?.name ?? origin.address}`, () => this.dock(), { disabled: this.busy }))));
   }
   pickProject(cx) {
     this.action(cx, async () => {

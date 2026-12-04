@@ -6,7 +6,7 @@ import { join } from "node:path";
 const MODS = join(import.meta.dir, "..", "mods");
 const ALLOWED_HERDR = {
   "astro-board": new Set(["watchFolder", "readTextFile", "theme", "settings", "home", "pickFolder", "checking"]),
-  "astro-agent": new Set(["appHome", "checking", "closeOverlay", "exec", "focused", "home", "knownAgents", "machines", "panes", "pickFiles", "pickFolder",
+  "astro-agent": new Set(["appHome", "checking", "closeOverlay", "exec", "focused", "home", "knownAgents", "machines", "pickFiles", "pickFolder",
     "props", "readTextFile", "run", "spaces", "terminals", "theme", "writeTextFile"]),
 };
 const LIMITED_AGENT_IMPORTS = new Map([

@@ -20,6 +20,8 @@ let failing = "";
 let pending: Promise<unknown>[] = [];
 let machineLayouts: { name: string | null; layout: string }[] = [];
 let focus: { space: string; tab?: string; pane?: string | null; terminal?: string | null; shown?: string | null; cwd: string | null } | null = null;
+let tabPanes: { tab: string; terminal: string }[] = [];
+let localTabs: { id: string; name: string; named: boolean }[] = [];
 let activeSpace = "sp1";
 let heldChecks: { resolve(value: unknown): void; reject(error: Error): void }[] | null = null;
 type Peer = { address: string; name: string | null; labels: Record<string, string> | null; state: string; status: string | null };
@@ -83,7 +85,9 @@ mock.module("fs/promises", () => ({
     return Promise.resolve(true);
   },
 }));
-const space = (id: string, folder: string, machine: string | null) => ({ id, name: `${id} name`, folder, machine, active: id === activeSpace, tabs: [] });
+const space = (id: string, folder: string, machine: string | null) => ({
+  id, name: `${id} name`, folder, machine, active: id === activeSpace, tabs: id === "sp1" ? localTabs : [],
+});
 mock.module("herdr", () => ({
   appHome: () => appHomeDir,
   checking: () => false,
@@ -106,6 +110,7 @@ mock.module("herdr", () => ({
     return held.promise;
   },
   machines: () => machineLayouts,
+  panes: () => tabPanes,
   pickFiles: async () => [rolePath],
   pickFolder: async () => folderPath,
   props: () => modProps,
@@ -146,13 +151,14 @@ async function open() {
   view.init(null, cx);
   await Promise.all(pending);
   render(view);
-  return async (id: string) => {
+  const click = async (id: string) => {
     render(view);
     if (!clicks.has(id) || disabled.has(id)) throw new Error(`${id} cannot be clicked`);
     clicks.get(id)!(null, cx);
     await Promise.all(pending);
     render(view);
   };
+  return Object.assign(click, { refresh: () => render(view) });
 }
 
 beforeEach(() => {
@@ -162,6 +168,7 @@ beforeEach(() => {
   delivery = { code: 0, stdout: "queued 1796400000-1-0a0b0c0d for alice\nnotified alice\n", stderr: "" }; drafts = 0; appHomeDir = "/app";
   commands = []; overlaysClosed = []; execTimeouts = []; execFailure = null;
   focus = null; activeSpace = "sp1"; heldChecks = null;
+  tabPanes = []; localTabs = [];
   machineLayouts = [{ name: null, layout: "ready" }, { name: "box", layout: "ready" }, { name: "down", layout: "unavailable" }];
 });
 
@@ -393,7 +400,8 @@ test("a named agent of every bound stock launcher starts its resolved program un
     await click("launch");
     const id = hcCalls[1][hcCalls[1].indexOf("--label", 9) + 1].slice("astro-agent=".length);
     expect(hcCalls).toEqual([["exec", "--", "sh", "-c", 'command -v -- "$1"', "astro", key], ["run", "--bg", "--json", "--no-parent",
-      "--name", "reviewer", "--cwd", "/project", "--label", "herdr.space=sp1", "--label", `astro-agent=${id}`, "--", `/opt/bin/${key}`, ...bound(id)]]);
+      "--name", "reviewer", "--cwd", "/project", "--label", "herdr.space=sp1", "--label", `astro-agent=${id}`,
+      "--label", `herdr.tab=${id}`, "--", `/opt/bin/${key}`, ...bound(id)]]);
   }
   expect(sent).toEqual([]);
   expect(files[command]).toBe(readFileSync(new URL("../../src/astro-agent/astro-msg.sh", import.meta.url), "utf8"));
@@ -404,6 +412,61 @@ test("a named agent of every bound stock launcher starts its resolved program un
   expect(files["/app/astro-agent/astro-inbox/first-turn.md"]).toContain(contract);
   expect(files["/app/astro-agent/astro-inbox/first-turn.md"]).toMatch(/^Astro setup for this session/);
   expect(files["/app/astro-agent/astro-inbox/contract.md"]).toBe(contract);
+});
+
+async function launchNamed(name: string) {
+  const click = await open();
+  await click("agent:omp");
+  inputs["e.g. reviewer"].set_value(name);
+  await click("launch");
+  const id = hcCalls.at(-1)!.find(arg => arg.startsWith("astro-agent="))!.slice("astro-agent=".length);
+  return { id, refresh: click.refresh };
+}
+
+test("overlapping named launches wait for their own adopted tab even when the later launch appears first", async () => {
+  focus = { space: "sp1", tab: "adjacent", terminal: "t1", cwd: "/project" };
+  tabPanes = [{ tab: "adjacent", terminal: "t1" }, { tab: "unnamed", terminal: "t2" }];
+  localTabs = [{ id: "adjacent", name: "Keep me", named: true }, { id: "unnamed", name: "2", named: false }];
+  const first = await launchNamed("reviewer");
+  const second = await launchNamed("builder");
+  expect(commands).toEqual([]);
+
+  peers = [
+    peer("t3", "reviewer", "idle", "live", { "astro-agent": first.id, "herdr.space": "sp1", "herdr.tab": first.id }),
+    peer("t4", "builder", "idle", "live", { "astro-agent": second.id, "herdr.space": "sp1", "herdr.tab": second.id }),
+  ];
+  tabPanes.push({ tab: second.id, terminal: "t4" });
+  localTabs.push({ id: second.id, name: "3", named: false });
+  first.refresh();
+  expect(texts).toContain("Waiting for Herdr to open reviewer's tab…");
+  second.refresh();
+  expect(commands).toEqual([["tab.rename", { id: second.id, name: "builder" }]]);
+
+  tabPanes.push({ tab: first.id, terminal: "t3" });
+  localTabs.push({ id: first.id, name: "4", named: false });
+  first.refresh();
+  second.refresh();
+  first.refresh();
+  expect(commands).toEqual([
+    ["tab.rename", { id: second.id, name: "builder" }],
+    ["tab.rename", { id: first.id, name: "reviewer" }],
+  ]);
+});
+
+test("late adoption does not rename a replacement terminal, a moved terminal's tab, or a tab already named by the user", async () => {
+  for (const change of ["replaced", "moved", "renamed"]) {
+    const launch = await launchNamed("reviewer");
+    const terminal = "t3";
+    const tab = change === "moved" ? "adjacent" : launch.id;
+    peers = [peer(terminal, "reviewer", "idle", "live", {
+      "astro-agent": change === "replaced" ? idOf(terminal) : launch.id, "herdr.tab": tab, "herdr.space": "sp1",
+    })];
+    tabPanes = [{ tab, terminal }];
+    localTabs = [{ id: tab, name: change === "renamed" ? "My name" : "2", named: change === "renamed" }];
+    launch.refresh();
+    expect(commands).toEqual([]);
+    peers = [];
+  }
 });
 
 test("a named agent in a workspace without a folder starts in the home folder", async () => {

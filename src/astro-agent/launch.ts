@@ -235,14 +235,14 @@ export function validName(name: string) {
   }
 }
 
-/** herdr-core starts the agent under a name unique among its live terminals, labelled with its Astro identity, and Herdr shows it as a new tab in the space. */
+/** Reserve this launch's own Herdr tab with the same unique ID as the Astro identity. */
 export function namedRun(args: { space: string; folder: string; argv: string[] }, name: string, id: string) {
   validName(name);
   if (!validId(id)) throw new Error("Invalid Astro agent identity.");
   // herdr-core never reads a program containing "/" as a template (templates.rs `load`, 0.1.23), and spawns it directly.
   if (!/^\/[^\n\r]*$/.test(args.argv[0] ?? "")) throw new Error("A named agent needs its launcher's resolved program path.");
   return ["run", "--bg", "--json", "--no-parent", "--name", name, "--cwd", args.folder,
-    "--label", `herdr.space=${args.space}`, "--label", `astro-agent=${id}`, "--", ...args.argv];
+    "--label", `herdr.space=${args.space}`, "--label", `astro-agent=${id}`, "--label", `herdr.tab=${id}`, "--", ...args.argv];
 }
 
 export function resumeLaunch(instance: Instance, agent: Launcher, target: Target) {

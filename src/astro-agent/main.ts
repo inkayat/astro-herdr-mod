@@ -2,7 +2,7 @@ import { randomUUID } from "crypto";
 import { exists } from "fs/promises";
 import { View, div, type AsyncContext, type Context, type FocusHandle } from "gpui-kit";
 import { InputState, h_flex, v_flex } from "gpui-base";
-import { appHome, checking, closeOverlay, exec, focused, home, knownAgents, machines, pickFiles, pickFolder, props, readTextFile, run, spaces, terminals, theme, writeTextFile, type SpaceInfo } from "herdr";
+import { appHome, checking, closeOverlay, exec, focused, home, knownAgents, machines, panes, pickFiles, pickFolder, props, readTextFile, run, spaces, terminals, theme, writeTextFile, type SpaceInfo } from "herdr";
 import { button, field, form, input, note, type Theme } from "./form";
 import { inboxFiles } from "./inbox";
 import { boundLaunchers, capabilities, inboxBinding, namedRun, newLaunch, resumeLaunch, validateChoices, validId, validName, type Choices, type Instance, type Launcher, type Target } from "./launch";
@@ -41,7 +41,9 @@ export default class AstroAgent extends View {
   private instances?: Instance[];
   private store?: Registry;
   private mode: "new" | "resume" | "message" = "new";
-  private busy = false;
+  private acting = false;
+  private pendingTab?: { id: string; name: string; space: string };
+  private get busy() { return this.acting || this.pendingTab !== undefined; }
   private closed = false;
   /** Opened by the dialog's Dock button as `pane.split {mod, props: {mode: "message", source}}`: only the composer, closed like any pane. */
   private docked = false;
@@ -138,14 +140,14 @@ export default class AstroAgent extends View {
 
   private action(cx: Context, perform: () => void | Promise<void>) {
     if (this.busy || this.closed || checking()) return;
-    this.busy = true;
+    this.acting = true;
     this.actionError = "";
     cx.notify();
     cx.spawn(async cx => {
       try { await perform(); }
       catch (error) { this.actionError = error instanceof Error ? error.message : "Herdr could not complete the request."; }
       finally {
-        this.busy = false;
+        this.acting = false;
         if (!this.closed) cx.notify();
       }
     });
@@ -201,7 +203,7 @@ export default class AstroAgent extends View {
       const launch = instance
         ? { args: resumeLaunch(instance, agent, target), instance: null }
         : newLaunch(agent, target, choices, `aa-${randomUUID()}`);
-      let named: string[] | null = null;
+      let named: { id: string; argv: string[] } | undefined;
       if (binding && launch.instance) {
         // herdr-core resolves the launcher where it starts terminals and then spawns that path directly; a shell function or alias is no program.
         const launcher = launch.args.argv[0];
@@ -211,8 +213,10 @@ export default class AstroAgent extends View {
           throw new Error(`Astro can name only a launcher that is a program on herdr-core's PATH, and ${launcher} is not one there.`);
         }
         const inbox = await this.writeInbox();
-        named = namedRun({ ...launch.args, folder: launch.args.folder || home(),
-          argv: binding.extend([program, ...launch.args.argv.slice(1)], inbox) }, name, launch.instance.id);
+        const id = launch.instance.id;
+        const argv = namedRun({ ...launch.args, folder: launch.args.folder || home(),
+          argv: binding.extend([program, ...launch.args.argv.slice(1)], inbox) }, name, id);
+        named = { id, argv };
       }
       await this.checkFiles(agent, target, choices);
       if (this.closed) return;
@@ -223,14 +227,35 @@ export default class AstroAgent extends View {
       if (this.closed) return;
       if (!spaces().some(space => space.id === target.space && space.machine === target.machine)) throw new Error("The chosen workspace closed. Choose another workspace.");
       if (named) {
-        const result = await exec("hc", named);
+        const result = await exec("hc", named.argv);
         if (result.code !== 0) throw new Error(`Herdr could not start ${name}: ${hcFailure(result).message}`);
-      } else {
-        // `run` only queues this command. No returned tab ID, confirmation or retry.
-        run("tab.new", launch.args);
+        if (!this.closed) this.pendingTab = { id: named.id, name, space: target.space };
+        return;
       }
+      // `run` only queues this command. No returned tab ID, confirmation or retry.
+      run("tab.new", launch.args);
       this.dismiss();
     });
+  }
+
+  /** Core starts the terminal before Herdr adopts it. Live snapshots re-render this view when the pane arrives. */
+  private nameAdoptedTab() {
+    const pending = this.pendingTab;
+    if (!pending || this.closed) return;
+    const { id, name, space } = pending;
+    const terminal = terminals().find(t => t.labels?.["astro-agent"] === id && typeof t.address === "string" && !t.address.includes("/"));
+    if (!terminal) return;
+    const pane = panes().find(p => p.terminal === terminal.address);
+    if (terminal.state !== "live" || terminal.labels["herdr.tab"] !== id || terminal.labels["herdr.space"] !== space || (pane && pane.tab !== id)) {
+      this.pendingTab = undefined;
+      this.actionError = `Herdr could not name ${name}'s tab: the original terminal ended or left its tab.`;
+      return;
+    }
+    const tab = spaces().find(s => s.id === space)?.tabs.find(t => t.id === id);
+    if (!pane || !tab) return;
+    this.pendingTab = undefined;
+    if (!tab.named) run("tab.rename", { id, name });
+    this.dismiss();
   }
 
   /** Astro's inbox command and the contract that teaches named agents to use it, rewritten only when they changed. */
@@ -396,6 +421,7 @@ export default class AstroAgent extends View {
   }
 
   render() {
+    this.nameAdoptedTab();
     const t = theme() as Theme;
     const target = this.target;
     const agent = this.agent;
@@ -412,6 +438,7 @@ export default class AstroAgent extends View {
         .when(mode !== "message", el => el.child(this.placeView(t, target)))
         .when(mode !== "message" && target, el => el.child(mode === "new" ? this.newView(t, target!) : this.savedView(t, target!))))
       .when(this.actionError, el => el.child(div().text_color(t.blocked).child(this.actionError)))
+      .when(this.pendingTab, el => el.child(note(t, `Waiting for Herdr to open ${this.pendingTab!.name}'s tab…`)))
       .child(h_flex().gap(8).justify_end()
         .when(!this.docked, el => el.child(button(t, "cancel", "Close", () => this.dismiss())))
         .when(mode === "new" && target, el => el.child(button(t, "launch", this.busy ? "Please wait…" : "Launch agent",

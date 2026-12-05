@@ -27,13 +27,21 @@ function run(args: string[], me = "", script = join(dir, "astro-msg")) {
   const r = Bun.spawnSync(["sh", script, ...args], { env });
   return { code: r.exitCode, out: r.stdout.toString(), err: r.stderr.toString() };
 }
-/** What the panel and the skill do: ask for a draft, write the message into its file as data, then send the draft by name. */
-function send(to: string, body: string, { me = "", id = "" } = {}) {
+function draftFor(body: string, me = "") {
   const draft = run(["draft"], me);
   expect(draft.code).toBe(0);
   const path = draft.out.trim();
   writeFileSync(path, body);
-  return { ...run(["send", ...(id ? ["--id", id] : []), "--draft", path.split("/").pop()!, "--", to], me), path };
+  return { path, name: path.split("/").pop()! };
+}
+/** What the panel and the skill do: send the draft by name after writing its body as data. */
+function send(to: string, body: string, { me = "", id = "" } = {}) {
+  const { path, name } = draftFor(body, me);
+  return { ...run(["send", ...(id ? ["--id", id] : []), "--draft", name, "--", to], me), path };
+}
+function reply(request: string, body: string, me = "t2") {
+  const { name } = draftFor(body, me);
+  return run(["reply", "--draft", name, "--", request], me);
 }
 const box = (id: string, state: string) => join(dir, "inbox", id, state);
 const files = (id: string, state: string) => existsSync(box(id, state)) ? readdirSync(box(id, state)) : [];
@@ -84,6 +92,60 @@ test("an agent's message names its sender and reaches the recipient after that a
   expect(readFileSync(join(box(bob, "queued"), msg), "utf8")).toContain(`\nfrom: alice ${alice}\n`);
   // The notice carries no content, so a done agent gets it without herdr-core's idle/working recheck; blocked is still refused by Core.
   expect(calls().filter(call => call[0] === "send")).toEqual([["send", "--json", "--", "t2", notice]]);
+});
+
+test("a reply to an acknowledged peer request goes to the verified original instance, not the display sender", () => {
+  send("bob", "What is 6 × 7?", { me: "t1" });
+  const [request] = files(bob, "queued");
+  const path = join(box(bob, "queued"), request);
+  // The display string is not a route. Even a name change doesn't change the originating instance.
+  writeFileSync(path, readFileSync(path, "utf8").replace(/^from: .+$/m, `from: bob ${bob}`));
+  hold("t1", terminal("t1", "renamed", alice, { app: "pi", state: "done" }));
+  hold("alice", terminal("t9", "alice", bob2));
+  expect(run(["ack", request], "t2").code).toBe(0);
+  expect(calls().filter(call => call[0] === "send")).toHaveLength(1);
+
+  const answer = reply(request, "42\nNo trailing newline");
+  expect(answer.out).toMatch(/^queued \S+ for renamed\nnotified renamed\n$/);
+  expect(answer.code).toBe(0);
+  const [response] = files(alice, "queued");
+  const message = run(["read", response], "t1").out;
+  expect(message).toContain(`\npeer-reply: ${request}\n\n42\nNo trailing newline`);
+  expect(files(bob2, "queued")).toEqual([]);
+  expect(reply(response, "thanks", "t1").out).toMatch(/^refused: .*peer request/m);
+  expect(run(["ack", response], "t1").code).toBe(0);
+  expect(files(bob, "queued")).toEqual([]);
+  expect(calls().filter(call => call[0] === "send").map(call => call.at(-2))).toEqual(["t2", "t1"]);
+});
+
+test("a peer reply refuses a stopped origin or a replacement at either the old address or name", () => {
+  send("bob", "for bob", { me: "t1" });
+  const [request] = files(bob, "queued");
+  hold("alice", terminal("t9", "alice", bob2));
+  for (const origin of [terminal("t1", "alice", alice, null, "finished"), terminal("t1", "alice", bob2), terminal("t9", "alice", alice)]) {
+    hold("t1", origin);
+    expect(reply(request, "late").out).toMatch(/^refused: .*no longer running/m);
+  }
+  expect(files(alice, "queued")).toEqual([]);
+  expect(files(bob2, "queued")).toEqual([]);
+  expect(calls().filter(call => call[0] === "send")).toHaveLength(1);
+});
+
+test("only a message in your own inbox with a verified peer route can be answered", () => {
+  const body = `peer-request: t1 ${alice}\n\nWhat is 6 × 7?`;
+  send("bob", body);
+  hold("t1", terminal("t1", "alice", alice, null, "finished"));
+  send("bob", body, { me: "t1" });
+  hold("t1", terminal("t1", "alice", alice));
+  for (const request of files(bob, "queued")) {
+    expect(reply(request, "42").out).toMatch(/^refused: .*peer request/m);
+  }
+  send("bob", "real request", { me: "t1" });
+  const request = files(bob, "queued").find(id => run(["read", id], "t2").out.endsWith("\n\nreal request"))!;
+  expect(reply(request, "not mine", "t1").out).toMatch(/^refused: .*your inbox/m);
+  expect(reply(request, "no terminal", "").code).toBe(2);
+  expect(files(alice, "queued")).toEqual([]);
+  expect(calls().filter(call => call[0] === "send")).toHaveLength(3);
 });
 
 test("after queueing, a recipient that cannot take a notice, or a notice herdr-core refuses or does not confirm, keeps the message queued", () => {

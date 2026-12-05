@@ -2,9 +2,10 @@
 # Astro Agent inbox. Written by the Astro Agent mod, which replaces edits. Needs sh, jq and hc.
 #   draft                                                        make the private drafts folder; print a new draft's file path
 #   send [--id <agent id>] --draft <draft name> [--] <agent name>  queue that draft (named by the last part of its path)
+#   reply --draft <draft name> [--] <request id>                  answer a peer request from your own inbox
 #   inbox | read <message id> | ack <message id>                 your own messages, in your agent's terminal
 # Messages are files in ./inbox/<agent id>/queued, moved to ./inbox/<agent id>/acked when acknowledged.
-# send prints `refused: <why>` (exit 2) when nothing was queued, else `queued <id> for <name>` and then
+# send and reply print `refused: <why>` (exit 2) when nothing was queued, else `queued <id> for <name>` and then
 # `notified <name>` (exit 0), `not notified: <why>` (exit 10) or `notice unconfirmed: <why>` (exit 11).
 set -u
 umask 077
@@ -75,12 +76,28 @@ $fields
 EOF
 }
 
+current_agent() {
+  [ "$t_state" = live ] && [ "$t_address" = "$1" ] && is_name "$t_name" && is_id "$t_id"
+}
+
+self() { # <error function>
+  have jq || "$1" "jq is not installed"
+  is_local "${HC_TERMINAL_ID:-}" || "$1" "run this in your Astro Agent's terminal"
+  look "$HC_TERMINAL_ID" || "$1" "cannot look up this terminal"
+  current_agent "$HC_TERMINAL_ID" || "$1" "this terminal is not a live named Astro Agent"
+}
+
 mybox() {
-  have jq || fail "jq is not installed"
-  is_local "${HC_TERMINAL_ID:-}" || fail "run this in your Astro Agent's terminal"
-  look "$HC_TERMINAL_ID" || fail "cannot look up this terminal"
-  is_id "$t_id" || fail "this terminal is not a named Astro Agent"
+  self fail
   printf '%s/%s' "$root" "$t_id"
+}
+
+message_file() { # <inbox folder> <message id>
+  for state in queued acked; do
+    path="$1/$state/$2"
+    if [ -f "$path" ] && [ ! -h "$path" ]; then printf '%s\n' "$path"; return; fi
+  done
+  return 1
 }
 
 # A fixed, content-free notice, only to the same live agent. Whichever launcher it runs, herdr-core's own status words
@@ -88,7 +105,7 @@ mybox() {
 notify() { # <address> <agent id> <name>
   address=$1 id=$2 name=$3
   look "$address" || { printf 'not notified: %s stopped\n' "$name"; exit 10; }
-  if [ "$t_state" != live ] || [ "$t_id" != "$id" ]; then printf 'not notified: %s is no longer the same agent\n' "$name"; exit 10; fi
+  if [ "$t_state" != live ] || [ "$t_address" != "$address" ] || [ "$t_id" != "$id" ]; then printf 'not notified: %s is no longer the same agent\n' "$name"; exit 10; fi
   [ -n "$t_status" ] || { printf 'not notified: %s is not reporting a status\n' "$name"; exit 10; }
   case $t_status in
     idle | working) set -- --if "$t_status" ;;
@@ -107,12 +124,29 @@ notify() { # <address> <agent id> <name>
   exit 11
 }
 
-send() {
+reply_target() { # <request id>
+  request=$1
+  is_msg "$request" || refuse "give a valid request id"
+  self refuse
+  from="$t_name $t_id"
+  source=$(message_file "$root/$t_id" "$request") || refuse "no message $request in your inbox"
+  # Only the envelope before the blank separator has routing metadata. Never route on a display name or body.
+  { IFS= read -r stored_id && IFS= read -r ignored && IFS= read -r ignored && IFS= read -r ignored &&
+    IFS=' ' read -r kind origin origin_id && IFS= read -r separator; } < "$source" || refuse "not a peer request"
+  [ "$stored_id" = "id: $request" ] && [ "$kind" = peer-request: ] && [ -z "$separator" ] &&
+    is_local "$origin" && is_id "$origin_id" || refuse "not a peer request"
+  look "$origin" && current_agent "$origin" && [ "$t_id" = "$origin_id" ] || refuse "the originating Astro Agent is no longer running"
+  to=$t_name id=$t_id address=$t_address
+  metadata="peer-reply: $request"
+}
+
+outgoing() {
   bound='' expect='' draft=''
   while [ $# -gt 0 ]; do
     case $1 in
       # Given --id binds the send to that agent, even when its value is empty (then refused below).
-      --id) [ $# -ge 2 ] || refuse "--id needs a value"; bound=1 expect=$2; shift 2 ;;
+      --id) [ "$command" = send ] || refuse "reply takes a request id, not a recipient id"
+        [ $# -ge 2 ] || refuse "--id needs a value"; bound=1 expect=$2; shift 2 ;;
       --draft) [ $# -ge 2 ] || refuse "--draft needs a value"; draft=$2; shift 2 ;;
       --) shift; break ;;
       -*) refuse "unknown option $1" ;;
@@ -125,29 +159,42 @@ send() {
   file="$drafts/$draft"
   { [ -f "$file" ] && [ ! -h "$file" ]; } || refuse "no draft named $draft"
   trap 'rm -f "$file"' EXIT
-  [ $# -eq 1 ] || refuse "usage: astro-msg send [--id <agent id>] --draft <draft name> <agent name>"
-  to=$1
-  is_name "$to" || refuse "not an agent name: $to"
-  [ -z "$bound" ] || is_id "$expect" || refuse "not an Astro agent id"
+  if [ "$command" = reply ]; then
+    [ $# -eq 1 ] || refuse "usage: astro-msg reply --draft <draft name> <request id>"
+  else
+    [ $# -eq 1 ] || refuse "usage: astro-msg send [--id <agent id>] --draft <draft name> <agent name>"
+    to=$1
+    is_name "$to" || refuse "not an agent name: $to"
+    [ -z "$bound" ] || is_id "$expect" || refuse "not an Astro agent id"
+  fi
   [ -n "$(tr -d '[:space:]' < "$file")" ] || refuse "the message is empty"
-  have jq || refuse "jq is not installed"
-  look "$to" || refuse "no running agent is named $to"
-  [ "$t_state" = live ] || refuse "$to is not running"
-  { [ "$t_name" = "$to" ] && is_local "$t_address"; } || refuse "$to is not running here"
-  is_id "$t_id" || refuse "$to is not a named Astro Agent"
-  [ -z "$bound" ] || [ "$t_id" = "$expect" ] || refuse "the name $to now belongs to a different agent; choose it again"
-  id=$t_id address=$t_address
-  # The sender is who ran this: a person (no terminal), else the agent in this terminal. It is not authenticated.
-  from=person
-  if [ -n "${HC_TERMINAL_ID:-}" ]; then
-    from=terminal
-    if is_local "$HC_TERMINAL_ID" && look "$HC_TERMINAL_ID" && is_id "$t_id" && is_name "$t_name"; then from="$t_name $t_id"; fi
+  metadata=''
+  if [ "$command" = reply ]; then
+    reply_target "$1"
+  else
+    have jq || refuse "jq is not installed"
+    look "$to" || refuse "no running agent is named $to"
+    [ "$t_state" = live ] || refuse "$to is not running"
+    { [ "$t_name" = "$to" ] && is_local "$t_address"; } || refuse "$to is not running here"
+    is_id "$t_id" || refuse "$to is not a named Astro Agent"
+    [ -z "$bound" ] || [ "$t_id" = "$expect" ] || refuse "the name $to now belongs to a different agent; choose it again"
+    id=$t_id address=$t_address
+    from=person
+    if [ -n "${HC_TERMINAL_ID:-}" ]; then
+      from=terminal
+      if is_local "$HC_TERMINAL_ID" && look "$HC_TERMINAL_ID" && current_agent "$HC_TERMINAL_ID"; then
+        from="$t_name $t_id"
+        metadata="peer-request: $t_address $t_id"
+      fi
+    fi
   fi
   box="$root/$id"
   mkdir -p "$box/tmp" "$box/queued" "$box/acked" || refuse "cannot create the inbox of $to"
   msg="$(date +%s)-$$-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
   is_msg "$msg" || refuse "cannot make a message id"
-  { printf 'id: %s\nfrom: %s\nto: %s %s\nat: %s\n\n' "$msg" "$from" "$to" "$id" "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  { printf 'id: %s\nfrom: %s\nto: %s %s\nat: %s\n' "$msg" "$from" "$to" "$id" "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    if [ -n "$metadata" ]; then printf '%s\n' "$metadata"; fi
+    printf '\n'
     cat "$file"; } > "$box/tmp/$msg" || refuse "cannot write the message"
   # One rename on the same file system: the message appears in queued whole or not at all.
   mv "$box/tmp/$msg" "$box/queued/$msg" || refuse "cannot queue the message"
@@ -155,7 +202,7 @@ send() {
   notify "$address" "$id" "$to"
 }
 
-[ $# -ge 1 ] || fail "usage: astro-msg draft|send|inbox|read|ack"
+[ $# -ge 1 ] || fail "usage: astro-msg draft|send|reply|inbox|read|ack"
 command=$1; shift
 case $command in
   draft)
@@ -167,7 +214,7 @@ case $command in
     is_msg "$msg" || fail "cannot make a draft name"
     # The new draft's path as the caller spelled this folder: the same folder this command now works in.
     printf '%s/%s/%s\n' "$here" "$drafts" "$msg" ;;
-  send) send "$@" ;;
+  send | reply) outgoing "$@" ;;
   inbox)
     box=$(mybox) || exit 1
     [ -d "$box/queued" ] || exit 0
@@ -178,8 +225,8 @@ case $command in
   read)
     [ $# -eq 1 ] && is_msg "$1" || fail "usage: astro-msg read <message id>"
     box=$(mybox) || exit 1
-    for state in queued acked; do [ -f "$box/$state/$1" ] && { cat "$box/$state/$1"; exit; }; done
-    fail "no message $1 in your inbox" ;;
+    file=$(message_file "$box" "$1") || fail "no message $1 in your inbox"
+    cat "$file" ;;
   ack)
     [ $# -eq 1 ] && is_msg "$1" || fail "usage: astro-msg ack <message id>"
     box=$(mybox) || exit 1

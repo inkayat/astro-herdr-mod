@@ -8,7 +8,7 @@
 - **Project folder** starts in the focused terminal's folder for that local space, or in the workspace folder if there isn't one. Use **Choose folder…** to pick a different local folder, or **Use workspace folder** to reset it.
 - On another machine, Astro checks that machine's launchers and starts in its workspace folder. The folder picker is local only.
 
-Leave **Name** blank for an ordinary Herdr tab. To make the agent reachable by name, see [Name an agent](astro-inbox.md#name-an-agent).
+For supported local launchers, **Name** sets the new tab's name in Herdr and makes the agent [reachable by that name](astro-inbox.md#name-an-agent). Leave the dialog open until Herdr opens the tab. Leave **Name** blank for an ordinary Herdr tab.
 
 ## Set provider options
 

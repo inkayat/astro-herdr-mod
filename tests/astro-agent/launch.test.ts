@@ -116,7 +116,7 @@ describe("named launches", () => {
 
   test("herdr-core gets the name, identity, space, folder and the program's own argv as separate arguments", () => {
     expect(namedRun(args, "reviewer", id)).toEqual(["run", "--bg", "--json", "--no-parent", "--name", "reviewer", "--cwd", "/work/it's $sample",
-      "--label", "herdr.space=sp1", "--label", `astro-agent=${id}`, "--", "/opt/bin/claude", "--model", "sonnet"]);
+      "--label", "herdr.space=sp1", "--label", `astro-agent=${id}`, "--label", `herdr.tab=${id}`, "--", "/opt/bin/claude", "--model", "sonnet"]);
     expect(namedRun(args, "a".repeat(32), id)).toContain("a".repeat(32));
   });
 
